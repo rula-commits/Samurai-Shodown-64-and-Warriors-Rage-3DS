@@ -1,5 +1,9 @@
 # Samurai Shodown 64 and Warriors Rage for New Nintendo 3DS
 
+
+https://github.com/user-attachments/assets/cdbe493d-ba0c-429a-8add-d0bb1e62e5a1
+
+
 Builds one native New 3DS program with two Hyper Neo Geo 64 arcade games, *Samurai Shodown 64* (1997) and *Samurai Shodown 64:
 Warriors Rage* (1998), from **your own ROMs**. A picker at the start asks which one to play. The second game is optional.
 
