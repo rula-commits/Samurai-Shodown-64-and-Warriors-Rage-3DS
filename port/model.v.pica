@@ -1,0 +1,31 @@
+; IMPORTANT: every part (x y z w) of every output must be written exactly once, or the real chip freezes.
+; places, textures and lights the arcade's shapes (see gpu3d.h)
+.fvec mvp[4], texmap, lightdir
+.constf k(0.0, 1.0, 0.25, 0.0)
+.out outpos position
+.out outtc texcoord0
+.out outclr color
+.proc main
+	dp4 outpos.x, mvp[0], v0
+	dp4 outpos.y, mvp[1], v0
+	dp4 outpos.z, mvp[2], v0
+	dp4 outpos.w, mvp[3], v0
+	; stored as (down, across); texmap = scale across, scale down, offset across, offset down
+	mov r1, texmap
+	mul r0.xy, r1.xy, v1.yx
+	add r5.xy, r1.zw, r0.xy
+	; brightness = max(0, unit normal . light)
+	dp3 r2.x, lightdir, v2
+	dp3 r3.x, v2, v2
+	rsq r3.x, r3.x
+	mul r2.x, r2.x, r3.x
+	mov r4, k
+	mov r5.zw, r4.xx
+	mov outtc, r5
+	max r2.x, r4.x, r2.x
+	min r2.x, r4.z, r2.x
+	mov r2.yzw, r2.xxx
+	mov r2.w, r4.y
+	mov outclr, r2
+	end
+.end

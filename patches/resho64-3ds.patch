@@ -1,0 +1,2120 @@
+diff --git a/recomp/runtime/audiocpu/v53a.cpp b/recomp/runtime/audiocpu/v53a.cpp
+index 0f2e536..ec301f3 100644
+--- a/recomp/runtime/audiocpu/v53a.cpp
++++ b/recomp/runtime/audiocpu/v53a.cpp
+@@ -208,7 +208,6 @@ int V53A::run(int cycles)
+ 			m_slice_len = int(len);
+ 			m_icount = int(len);
+ 			m_in_cpu = true;
+-			soft_cut_update();
+ 			stat_slices++;
+ 			execute_run();
+ 			m_in_cpu = false;
+@@ -425,8 +424,6 @@ void V53A::brc_resched()
+ 		m_soft_icount = 0;
+ 		schedule_event(m_brc_start + ((m_brc_k + 1) * uint64_t(m_clock) + m_brc_hz - 1) / m_brc_hz);
+ 	}
+-	else if (m_in_cpu)
+-		soft_cut_update();
+ }
+ 
+ // While the baud-rate clock's ticks are not events (the serial unit is idle), the CPU's run is no longer cut
+@@ -442,12 +439,12 @@ void V53A::soft_cut_update()
+ 		m_soft_icount = 0;
+ 		return;
+ 	}
+-	const uint64_t t = m_slice_start + uint64_t(int64_t(m_slice_len) - int64_t(m_icount));        // now
++	const uint64_t t = m_slice_start + uint64_t(int64_t(m_instr_elapsed));        // when this instruction began
+ 	const uint64_t clock = uint64_t(m_clock);
+ 	// The next tick after now: tick j is at m_brc_start + ceil(j * clock / hz), kept as the whole part
+ 	// m_soft_floor and the remainder m_soft_rem of j * clock / hz so that stepping to the following tick
+ 	// needs no division (this runs once per tick).
+-	if (!m_soft_valid || t < m_soft_time)
++	if (!m_soft_valid || t < m_soft_time || t - m_soft_time > clock / 64)     // (far behind: divide, don't step)
+ 	{
+ 		const uint64_t k = t > m_brc_start ? (t - m_brc_start) * m_brc_hz / clock : 0;             // ticks due by now
+ 		m_soft_floor = (k + 1) * clock / m_brc_hz;
+diff --git a/recomp/runtime/audiocpu/v53a.h b/recomp/runtime/audiocpu/v53a.h
+index 0ad309f..9c92522 100644
+--- a/recomp/runtime/audiocpu/v53a.h
++++ b/recomp/runtime/audiocpu/v53a.h
+@@ -174,7 +174,17 @@ public:
+ 	// Direct memory: sixteen 64 KB banks (bank[(address >> 16) & 15] is the bank's number) in a buffer of
+ 	// host-native 32-bit words (the byte at offset o is base[o ^ 3]), offsets masked with `mask`. This is
+ 	// the HNG64 sound board's layout; it must describe exactly what the mem_* callbacks do.
+-	void set_fast_memory(uint8_t *base, const uint8_t *bank, uint32_t mask) { m_fast_base = base; m_fast_bank = bank; m_fast_mask = mask; }
++	void set_fast_memory(uint8_t *base, const uint8_t *bank, uint32_t mask) { m_fast_base = base; m_fast_bank = bank; m_fast_mask = mask; banks_changed(); }
++	// The owner calls this after changing a bank number.
++	void banks_changed()
++	{
++		for (uint32_t p = 0; p < 64; p++)
++			m_page[p] = m_fast_base + (((uint32_t(m_fast_bank[p >> 2]) << 16) | ((p & 3) << 14)) & m_fast_mask);
++	}
++	// The translated sound program (SS64_XLATE, build/gen/v53_xlate.inc). It is used while the program in
++	// memory is, byte for byte, the one that was translated; the owner calls this to have that looked at again.
++	void xlate_check();
++	uint64_t stat_xl_blocks = 0, stat_xl_checks = 0, stat_xl_misses = 0;
+ 	// profiling counters (sound.cpp, SAMS64_SNDPROF)
+ 	uint64_t stat_instr = 0, stat_slices = 0, stat_events = 0, stat_halted = 0, stat_kind[4] = {};
+ 	uint8_t opsel() const { return m_OPSEL; }
+@@ -336,6 +346,18 @@ private:
+ 		if (m_fast_base) { m_fast_base[fast_offset(a) ^ 3] = d; return; }
+ 		if (cb.mem_write8) cb.mem_write8(a, d);
+ 	}
++	// for the translated program: address -> byte / big-endian word in memory (a word's address must be even)
++	typedef uint16_t __attribute__((may_alias)) XlWord;
++	uint8_t *m_page[64] = {};     // one pointer per 16 KB of the 1 MB address space
++	bool m_xl_on = false;
++	struct XlAt { uint32_t at; uint16_t cs, region, entry; };
++	const uint16_t *m_xl_map = nullptr; uint32_t m_xl_lo = 0, m_xl_n = 0;      // the translation in use
++	const XlAt *m_xl_entries = nullptr; void (*const *m_xl_fn)(V53A &, uint32_t) = nullptr;
++	template <class X> bool xl_use();
++	uint8_t *xl_pb(uint32_t a) const { return m_page[(a >> 14) & 63] + ((a & 0x3fff) ^ 3); }
++	XlWord *xl_pw(uint32_t a) const { return reinterpret_cast<XlWord *>(m_page[(a >> 14) & 63] + ((a & 0x3fff) ^ 2)); }
++	static uint32_t xl_swap(uint32_t v) { return __builtin_bswap16(uint16_t(v)); }
++#include "v53a_xlate.h"
+ 	uint8_t *m_fast_base = nullptr;
+ 	const uint8_t *m_fast_bank = nullptr;
+ 	uint32_t m_fast_mask = 0;
+diff --git a/recomp/runtime/audiocpu/v53a_core.cpp b/recomp/runtime/audiocpu/v53a_core.cpp
+index 39fe5fc..5b63154 100644
+--- a/recomp/runtime/audiocpu/v53a_core.cpp
++++ b/recomp/runtime/audiocpu/v53a_core.cpp
+@@ -42,6 +42,7 @@
+ 
+ ****************************************************************************/
+ 
++#include "../games.h"
+ #include "v53a.h"
+ 
+ #include <algorithm>
+@@ -213,13 +214,17 @@ void V53A::do_prefetch()
+ 	 * of 4. There are however only very few sources publicly
+ 	 * available and they are vague.
+ 	 */
+-	while (m_prefetch_count < 0)
++	// (This used to move one byte per loop turn; with m_prefetch_cycles == 1 the totals follow directly.)
++	static_assert(m_prefetch_cycles == 1, "do_prefetch assumes one clock per prefetched byte");
++	if (m_prefetch_count < 0)
+ 	{
+-		m_prefetch_count++;
+-		if (m_cur_cycles > m_prefetch_cycles)
+-			m_cur_cycles -= m_prefetch_cycles;
+-		else
+-			m_icount -= m_prefetch_cycles;
++		const int need = -m_prefetch_count;
++		int from_cur = m_cur_cycles - 1;            // a byte comes out of m_cur_cycles while that is above 1
++		if (from_cur > need) from_cur = need;
++		if (from_cur < 0) from_cur = 0;
++		m_cur_cycles -= from_cur;
++		m_icount -= need - from_cur;                // the rest cost the run a clock each
++		m_prefetch_count = 0;
+ 	}
+ 
+ 	if (m_prefetch_reset)
+@@ -229,10 +234,12 @@ void V53A::do_prefetch()
+ 		return;
+ 	}
+ 
+-	while (m_cur_cycles >= m_prefetch_cycles && m_prefetch_count < m_prefetch_size)
++	int fill = m_prefetch_size - m_prefetch_count;
++	if (fill > m_cur_cycles) fill = m_cur_cycles;
++	if (fill > 0)
+ 	{
+-		m_cur_cycles -= m_prefetch_cycles;
+-		m_prefetch_count++;
++		m_cur_cycles -= fill;
++		m_prefetch_count += fill;
+ 	}
+ }
+ 
+@@ -513,6 +520,68 @@ void V53A::nec_io_write_word(uint32_t a, uint16_t v)
+ 	io_write_byte((a + 1) & 0xffff, uint8_t(v >> 8));
+ }
+ 
++#ifdef SS64_XLATE
++// Each game has its own sound program, so its own translation.
++struct V53A::Xl
++{
++	static uint32_t xl_swap(uint32_t v) { return V53A::xl_swap(v); }
++	typedef V53A::XlWord XlWord;
++	enum { map_none = 0xffff };
++#include "v53_xlate.inc"
++	static uint16_t map[XL_N];           // address -> number in xl_entries
++};
++uint16_t V53A::Xl::map[V53A::Xl::XL_N];
++#ifdef SS64_BOTH
++struct V53A::Xl2
++{
++	static uint32_t xl_swap(uint32_t v) { return V53A::xl_swap(v); }
++	typedef V53A::XlWord XlWord;
++	enum { map_none = 0xffff };
++#include "v53_xlate2.inc"
++	static uint16_t map[XL_N];
++};
++uint16_t V53A::Xl2::map[V53A::Xl2::XL_N];
++#endif
++
++template <class X> bool V53A::xl_use()
++{
++	if (m_xl_map != X::map)
++	{
++		std::fill(std::begin(X::map), std::end(X::map), uint16_t(0xffff));
++		uint16_t n = 0;
++		for (const auto &e : X::xl_entries)
++			X::map[e.at - X::XL_LO] = n++;
++		m_xl_map = X::map; m_xl_lo = X::XL_LO; m_xl_n = X::XL_N;
++		m_xl_entries = reinterpret_cast<const XlAt *>(X::xl_entries); m_xl_fn = X::xl_fn;
++		static_assert(sizeof(XlAt) == sizeof(X::xl_entries[0]));
++	}
++	uint32_t h = 2166136261u;
++	if (m_fast_base)
++		for (const auto &r : X::xl_code)
++			for (uint32_t a = r[0]; a <= r[1]; a++)
++				h = (h ^ *xl_pb(a)) * 16777619u;
++	return m_fast_base && h == X::XL_HASH;
++}
++void V53A::xlate_check()
++{
++	stat_xl_checks++;
++#ifdef SS64_BOTH
++	const bool on = g_game ? xl_use<Xl2>() : xl_use<Xl>();
++#else
++	const bool on = xl_use<Xl>();
++#endif
++	if (m_xl_on && !on)
++		stat_xl_misses++;
++	m_xl_on = on;
++}
++#else
++void V53A::xlate_check() {}
++#endif
++
++#ifdef SS64_PCHIST
++extern "C" { unsigned g_v53_hist[0x100000]; unsigned short g_v53_cs[0x100000]; unsigned g_v53_cs_mixed; }
++#endif
++
+ void V53A::execute_run()
+ {
+ 	if (m_halted)
+@@ -524,9 +593,45 @@ void V53A::execute_run()
+ 
+ 	while(m_icount>0)
+ 	{
++#ifdef SS64_XLATE
++		// Nothing can interrupt a translated block: no interrupt is waiting that could be taken now, only an
++		// I/O write (left to the interpreter) or the end of the run brings a new one, and a block only starts
++		// when all of it fits in the run.
++		if (m_xl_on && !m_rep_params && !m_xa && !(m_pending_irq && ((m_pending_irq & NMI_IRQ) || m_IF)))
++		{
++			const int before = m_icount;
++			m_no_interrupt = 0;
++			// (none of the above can change inside a block, so blocks follow each other straight away)
++			do
++			{
++				const uint32_t at = PC() - m_xl_lo;
++				if (at >= m_xl_n)
++					break;
++				const uint32_t n = m_xl_map[at];
++				if (n == 0xffff)
++					break;
++				const XlAt &e = m_xl_entries[n];
++				if (e.cs != Sreg(PS))
++					break;
++				const int start = m_icount;
++				m_xl_fn[e.region](*this, e.entry);
++				if (m_icount == start)
++					break;                  // no room left in this run for even one block
++			} while (m_icount > 0);
++			if (m_icount <= 0)
++				break;
++			if (m_icount != before)
++				stat_xl_blocks++;
++		}
++#endif
+ 		stat_instr++;
+-		if (m_icount <= m_soft_icount)              // passed a (lazy) serial-clock tick: find the next
+-			soft_cut_update();
++#ifdef SS64_PCHIST
++		{
++			const unsigned at = ((Sreg(PS) << 4) + m_ip) & 0xFFFFF;
++			if (g_v53_hist[at]++ && g_v53_cs[at] != Sreg(PS)) g_v53_cs_mixed++;
++			g_v53_cs[at] = Sreg(PS);
++		}
++#endif
+ 		m_instr_elapsed = m_slice_len - m_icount;   // for brc_sync(): when this instruction began
+ 		m_prev_ip = m_ip;
+ 
+diff --git a/recomp/runtime/audiocpu/v53a_necinstr.hxx b/recomp/runtime/audiocpu/v53a_necinstr.hxx
+index 99182d4..f90de3c 100644
+--- a/recomp/runtime/audiocpu/v53a_necinstr.hxx
++++ b/recomp/runtime/audiocpu/v53a_necinstr.hxx
+@@ -233,20 +233,20 @@ void V53A::do_repnc(uint8_t next)
+ {
+ 	uint16_t c = Wreg(CW);
+ 	switch(next) {
+-		case 0x6c:  CLK(2); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6d:  CLK(2); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6e:  CLK(2); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6f:  CLK(2); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa4:  CLK(2); if (c) do { i_movsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa5:  CLK(2); if (c) do { i_movsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa6:  CLK(2); if (c) do { i_cmpsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa7:  CLK(2); if (c) do { i_cmpsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xaa:  CLK(2); if (c) do { i_stosb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xab:  CLK(2); if (c) do { i_stosw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xac:  CLK(2); if (c) do { i_lodsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xad:  CLK(2); if (c) do { i_lodsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xae:  CLK(2); if (c) do { i_scasb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xaf:  CLK(2); if (c) do { i_scasw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6c:  CLK(2); soft_cut_update(); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6d:  CLK(2); soft_cut_update(); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6e:  CLK(2); soft_cut_update(); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6f:  CLK(2); soft_cut_update(); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa4:  CLK(2); soft_cut_update(); if (c) do { i_movsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa5:  CLK(2); soft_cut_update(); if (c) do { i_movsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa6:  CLK(2); soft_cut_update(); if (c) do { i_cmpsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa7:  CLK(2); soft_cut_update(); if (c) do { i_cmpsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xaa:  CLK(2); soft_cut_update(); if (c) do { i_stosb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xab:  CLK(2); soft_cut_update(); if (c) do { i_stosw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xac:  CLK(2); soft_cut_update(); if (c) do { i_lodsb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xad:  CLK(2); soft_cut_update(); if (c) do { i_lodsw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xae:  CLK(2); soft_cut_update(); if (c) do { i_scasb(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xaf:  CLK(2); soft_cut_update(); if (c) do { i_scasw(); c--; } while (c>0 && !CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+ 		default:    logerror("%06x: REPNC invalid\n",PC()); c = 0; (this->*s_nec_instruction[next])(); break;
+ 	}
+ 	if (c && !CF) {
+@@ -261,20 +261,20 @@ void V53A::do_repc(uint8_t next)
+ {
+ 	uint16_t c = Wreg(CW);
+ 	switch(next) {
+-		case 0x6c:  CLK(2); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6d:  CLK(2); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6e:  CLK(2); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6f:  CLK(2); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa4:  CLK(2); if (c) do { i_movsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa5:  CLK(2); if (c) do { i_movsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa6:  CLK(2); if (c) do { i_cmpsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa7:  CLK(2); if (c) do { i_cmpsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xaa:  CLK(2); if (c) do { i_stosb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xab:  CLK(2); if (c) do { i_stosw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xac:  CLK(2); if (c) do { i_lodsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xad:  CLK(2); if (c) do { i_lodsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xae:  CLK(2); if (c) do { i_scasb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xaf:  CLK(2); if (c) do { i_scasw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6c:  CLK(2); soft_cut_update(); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6d:  CLK(2); soft_cut_update(); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6e:  CLK(2); soft_cut_update(); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6f:  CLK(2); soft_cut_update(); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa4:  CLK(2); soft_cut_update(); if (c) do { i_movsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa5:  CLK(2); soft_cut_update(); if (c) do { i_movsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa6:  CLK(2); soft_cut_update(); if (c) do { i_cmpsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa7:  CLK(2); soft_cut_update(); if (c) do { i_cmpsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xaa:  CLK(2); soft_cut_update(); if (c) do { i_stosb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xab:  CLK(2); soft_cut_update(); if (c) do { i_stosw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xac:  CLK(2); soft_cut_update(); if (c) do { i_lodsb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xad:  CLK(2); soft_cut_update(); if (c) do { i_lodsw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xae:  CLK(2); soft_cut_update(); if (c) do { i_scasb(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xaf:  CLK(2); soft_cut_update(); if (c) do { i_scasw(); c--; } while (c>0 && CF && m_icount>m_soft_icount); Wreg(CW)=c; break;
+ 		default:    logerror("%06x: REPC invalid\n",PC()); c = 0; (this->*s_nec_instruction[next])(); break;
+ 	}
+ 	if (c && CF) {
+@@ -289,20 +289,20 @@ void V53A::do_repne(uint8_t next)
+ {
+ 	uint16_t c = Wreg(CW);
+ 	switch(next) {
+-		case 0x6c:  CLK(2); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6d:  CLK(2); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6e:  CLK(2); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6f:  CLK(2); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa4:  CLK(2); if (c) do { i_movsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa5:  CLK(2); if (c) do { i_movsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa6:  CLK(2); if (c) do { i_cmpsb(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xa7:  CLK(2); if (c) do { i_cmpsw(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xaa:  CLK(2); if (c) do { i_stosb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xab:  CLK(2); if (c) do { i_stosw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xac:  CLK(2); if (c) do { i_lodsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xad:  CLK(2); if (c) do { i_lodsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xae:  CLK(2); if (c) do { i_scasb(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xaf:  CLK(2); if (c) do { i_scasw(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0x6c:  CLK(2); soft_cut_update(); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6d:  CLK(2); soft_cut_update(); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6e:  CLK(2); soft_cut_update(); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6f:  CLK(2); soft_cut_update(); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa4:  CLK(2); soft_cut_update(); if (c) do { i_movsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa5:  CLK(2); soft_cut_update(); if (c) do { i_movsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa6:  CLK(2); soft_cut_update(); if (c) do { i_cmpsb(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xa7:  CLK(2); soft_cut_update(); if (c) do { i_cmpsw(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xaa:  CLK(2); soft_cut_update(); if (c) do { i_stosb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xab:  CLK(2); soft_cut_update(); if (c) do { i_stosw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xac:  CLK(2); soft_cut_update(); if (c) do { i_lodsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xad:  CLK(2); soft_cut_update(); if (c) do { i_lodsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xae:  CLK(2); soft_cut_update(); if (c) do { i_scasb(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xaf:  CLK(2); soft_cut_update(); if (c) do { i_scasw(); c--; } while (c>0 && !ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+ 		default:    logerror("%06x: REPNE invalid\n",PC()); c = 0; (this->*s_nec_instruction[next])(); break;
+ 	}
+ 	if (c && !(ZF && ((next & 0x86) == 0x86))) {
+@@ -317,20 +317,20 @@ void V53A::do_repe(uint8_t next)
+ {
+ 	uint16_t c = Wreg(CW);
+ 	switch(next) {
+-		case 0x6c:  CLK(2); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6d:  CLK(2); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6e:  CLK(2); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0x6f:  CLK(2); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa4:  CLK(2); if (c) do { i_movsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa5:  CLK(2); if (c) do { i_movsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xa6:  CLK(2); if (c) do { i_cmpsb(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xa7:  CLK(2); if (c) do { i_cmpsw(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xaa:  CLK(2); if (c) do { i_stosb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xab:  CLK(2); if (c) do { i_stosw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xac:  CLK(2); if (c) do { i_lodsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xad:  CLK(2); if (c) do { i_lodsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
+-		case 0xae:  CLK(2); if (c) do { i_scasb(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+-		case 0xaf:  CLK(2); if (c) do { i_scasw(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0x6c:  CLK(2); soft_cut_update(); if (c) do { i_insb();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6d:  CLK(2); soft_cut_update(); if (c) do { i_insw();  if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6e:  CLK(2); soft_cut_update(); if (c) do { i_outsb(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0x6f:  CLK(2); soft_cut_update(); if (c) do { i_outsw(); if (access_to_be_redone_noclear()) break; c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa4:  CLK(2); soft_cut_update(); if (c) do { i_movsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa5:  CLK(2); soft_cut_update(); if (c) do { i_movsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xa6:  CLK(2); soft_cut_update(); if (c) do { i_cmpsb(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xa7:  CLK(2); soft_cut_update(); if (c) do { i_cmpsw(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xaa:  CLK(2); soft_cut_update(); if (c) do { i_stosb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xab:  CLK(2); soft_cut_update(); if (c) do { i_stosw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xac:  CLK(2); soft_cut_update(); if (c) do { i_lodsb(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xad:  CLK(2); soft_cut_update(); if (c) do { i_lodsw(); c--; } while (c>0 && m_icount>m_soft_icount); Wreg(CW)=c; break;
++		case 0xae:  CLK(2); soft_cut_update(); if (c) do { i_scasb(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
++		case 0xaf:  CLK(2); soft_cut_update(); if (c) do { i_scasw(); c--; } while (c>0 && ZF && m_icount>m_soft_icount);    Wreg(CW)=c; break;
+ 		default:    logerror("%06x: REPE invalid\n",PC()); c = 0; (this->*s_nec_instruction[next])(); break;
+ 	}
+ 	if (c && !(!ZF && ((next & 0x86) == 0x86))) {
+diff --git a/recomp/runtime/audiocpu/v53a_pit8254.cpp b/recomp/runtime/audiocpu/v53a_pit8254.cpp
+index cf0a178..be07301 100644
+--- a/recomp/runtime/audiocpu/v53a_pit8254.cpp
++++ b/recomp/runtime/audiocpu/v53a_pit8254.cpp
+@@ -663,8 +663,17 @@ void Pit8254::Counter::update()
+ 	{
+ 		if (t > m_last_updated)
+ 		{
+-			elapsed_cycles = int64_t((t - m_last_updated) / m_clock_period);
+-			m_last_updated += uint64_t(elapsed_cycles) * m_clock_period;
++			if (!(m_clock_period & (m_clock_period - 1)))     // (a power of two: every rate the V53 makes itself)
++			{
++				const unsigned shift = unsigned(__builtin_ctzll(m_clock_period));
++				elapsed_cycles = int64_t((t - m_last_updated) >> shift);
++				m_last_updated += uint64_t(elapsed_cycles) << shift;
++			}
++			else
++			{
++				elapsed_cycles = int64_t((t - m_last_updated) / m_clock_period);
++				m_last_updated += uint64_t(elapsed_cycles) * m_clock_period;
++			}
+ 		}
+ 	}
+ 	else
+diff --git a/recomp/runtime/audiocpu/v53a_xlate.h b/recomp/runtime/audiocpu/v53a_xlate.h
+new file mode 100644
+index 0000000..dcbb208
+--- /dev/null
++++ b/recomp/runtime/audiocpu/v53a_xlate.h
+@@ -0,0 +1,5 @@
++// The translated program's functions are members' friends in all but name: they work on the core's registers.
++struct Xl;
++friend struct Xl;
++struct Xl2;
++friend struct Xl2;
+diff --git a/recomp/runtime/games.cpp b/recomp/runtime/games.cpp
+new file mode 100644
+index 0000000..9068f2a
+--- /dev/null
++++ b/recomp/runtime/games.cpp
+@@ -0,0 +1,20 @@
++#include "games.h"
++int g_game = 0;
++const GameRoms g_games[2] = {
++    {"Samurai Shodown 64", "sams64",
++     2, {"002-pro1a.81", "002-pro2a.82", "002-pro3a.83", "002-pro4a.84"},
++     0x400000, {0x400000, 0x400000},
++     {"002-sc01a.41", "002-sc02a.42", "002-sc03a.43", "002-sc04a.44", "002-sc05a.45", "002-sc06a.46", "002-sc07a.47", "002-sc08a.48"},
++     {"002-sp01a.53", "002-sp02a.54", "002-sp03a.55", "002-sp04a.56", "002-sp05a.57", "002-sp06a.58", "002-sp07a.59", "002-sp08a.60"},
++     {"002-tx01a.1", "002-tx02a.2", "002-tx03a.3", "002-tx04a.4"},
++     {"002-vt01a.17", "002-vt02a.18", "002-vt03a.19", "002-vt04a.20", "002-vt05a.21", "002-vt06a.22"},
++     3, {"002-sd01a.77", "002-sd02a.78", "002-sd03a.79"}, 0x80000928u},
++    {"Samurai Shodown 64: Warriors Rage", "sams64_2",
++     4, {"005pr01a.81", "005pr02a.82", "005pr03a.83", "005pr04a.84", "005pr05a.85", "005pr06a.86", "005pr07a.87", "005pr08a.88"},
++     0x800000, {0x800000, 0x400000},
++     {"005sc01a.97", "005sc02a.99", "005sc03a.101", "005sc04a.103", "005sc05a.98", "005sc06a.100", "005sc07a.102", "005sc08a.104"},
++     {"005sp01a.105", "005sp02a.109", "005sp03a.113", "005sp04a.117", "005sp05a.106", "005sp06a.110", "005sp07a.114", "005sp08a.118"},
++     {"005tx01a.1", "005tx02a.2", "005tx03a.3", "005tx04a.4"},
++     {"005vt01a.17", "005vt02a.18", "005vt03a.19", "005vt04a.20", "005vt05a.21", "005vt06a.22"},
++     4, {"005sd01a.77", "005sd02a.78", "005sd03a.79", "005sd04a.80"}, 0x80100128u},
++};
+diff --git a/recomp/runtime/games.h b/recomp/runtime/games.h
+new file mode 100644
+index 0000000..3726e6b
+--- /dev/null
++++ b/recomp/runtime/games.h
+@@ -0,0 +1,14 @@
++// Which arcade game runs, and where its chips' contents are in the player's files.
++#pragma once
++#include <cstdint>
++struct GameRoms {
++    const char *name, *dir;
++    int program_pairs; const char* program[8];       // 4 MB each: low half, high half, ...
++    uint32_t tile_chip, sprite_chip[2];              // bytes in each
++    const char *tiles[8], *sprites[8], *textures[4], *verts[6];
++    int samples_n; const char* samples[4];
++    uint32_t irq_return;                             // where its interrupt handler goes on after the call
++};
++extern int g_game;                                   // 0 Samurai Shodown 64, 1 Warriors Rage
++extern const GameRoms g_games[2];
++inline const GameRoms& game() { return g_games[g_game]; }
+diff --git a/recomp/runtime/hw.cpp b/recomp/runtime/hw.cpp
+index 8075fff..3608c17 100644
+--- a/recomp/runtime/hw.cpp
++++ b/recomp/runtime/hw.cpp
+@@ -1,6 +1,17 @@
+ // Hyper Neo Geo 64 hardware layer: memory map, registers, DMA, interrupts, timing.
+ // Reference: MAME src/mame/snk/hng64.cpp (main_map, sysregs, irqc, dmac, dualport, rtc).
+ #include "hw.h"
++#include "games.h"
++void sound_load_samples(const char* rom_dir);
++void art2d_load(const char* rom_dir, const char* cache_file);
++extern const char* g_art_cache;
++#include <string>
++#ifdef SS64_GPU3D
++#include "packed.h"
++extern std::string g_pack_dir;      // where packed copies are kept, or empty
++static Packed g_cart_pack;
++#endif
++#include <string>
+ #include "romfs.h"
+ #include "input.h"
+ #include "video.h"
+@@ -22,6 +33,9 @@
+ #include <map>
+ #include <string>
+ #include <thread>
++#ifdef SS64_3DS
++extern "C" void* linearAlloc(size_t size);
++#endif
+ #include <vector>
+ 
+ extern "C" {
+@@ -43,24 +57,38 @@ struct Region {
+     const char* name;
+ };
+ std::vector<Region> g_regions;
++Region* g_last_region = nullptr;                     // the game mostly asks for the same one again
+ 
+ uint8_t* add_region(uint32_t base, uint32_t size, bool ro, const char* name, uint8_t* data = nullptr) {
+     // The large areas the game writes to are watched for writes, so that online play's save states only
+     // copy the pages that changed (pagestate.h). The sound board's memory is not part of those states.
+     const bool big = !ro && (base == 0x00000000 || base == 0x20000000 || base == 0x20100000 || base == 0x30000000);
+     // (both kinds at the same addresses every run: save state files hold pointers into them, savefile.cpp)
++#ifdef SS64_3DS
++    // the 3DS gives ordinary memory at most 96 MB: the two big areas (main RAM, cart ROM) go in "linear" memory
++    if (!data && size >= 0x800000 && (data = (uint8_t*)linearAlloc(size))) memset(data, 0, size);
++#endif
+     if (!data) data = big ? pagestate_alloc(size) : pagestate_alloc_plain(size);
+     if (!data) hw_fatal("no memory for %s (%u KB)", name, size / 1024);
+     g_regions.push_back({base, size, data, ro, name});
++    g_last_region = nullptr;
+     return data;
+ }
+ 
+ Region* find_region(uint32_t pa) {
++    if (g_last_region && pa - g_last_region->base < g_last_region->size) return g_last_region;
+     for (auto& r : g_regions)
+-        if (pa - r.base < r.size) return &r;
++        if (pa - r.base < r.size) return g_last_region = &r;
+     return nullptr;
+ }
+ 
++inline uint32_t region_word(const Region* r, uint32_t pa) {
++#ifdef SS64_GPU3D
++    if (!r->data) return *(const uint32_t*)(g_cart_pack.block((pa - r->base) >> 12) + (pa & 0xffc));
++#endif
++    return *(const uint32_t*)(r->data + (pa - r->base));
++}
++
+ // ---- device state ---------------------------------------------------------------------
+ struct Tlb { bool valid; uint32_t mask, hi, p0, p1; };
+ Tlb g_tlb[48];
+@@ -75,11 +103,15 @@ uint32_t g_frame = 0;
+ uint64_t g_next_vblank = 0, g_vblank_end = 0, g_fifo_irq_at = UINT64_MAX;
+ uint64_t g_next_mcu = 0;
+ double g_perf_video = 0, g_perf_sound = 0, g_perf_io = 0;   // seconds spent, for [perf] lines
++#ifdef SS64_3DS
++struct PerfTimer { explicit PerfTimer(double&) {} };      // (four looks at the clock 390 times a step cost more than they told)
++#else
+ struct PerfTimer {
+     double& acc; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+     explicit PerfTimer(double& a) : acc(a) {}
+     ~PerfTimer() { acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
+ };
++#endif
+ constexpr uint64_t MCU_SLICE_TICKS = 256;   // how often the I/O MCU is caught up
+ bool g_in_irq = false;
+ uint64_t g_irq_count[32] = {};
+@@ -112,6 +144,9 @@ bool is_bulk(uint32_t pa, Region** out) {
+ }
+ 
+ void log_io(uint32_t va, uint32_t pa, bool write, uint32_t value, int size) {
++#ifdef SS64_3DS
++    return;      // a diary of hardware accesses, for people studying the board: thousands of map look-ups a step
++#endif
+     Region* r;
+     uint32_t key = is_bulk(pa, &r) ? r->base : pa;
+     IoStat& s = g_io[key];
+@@ -157,11 +192,13 @@ bool translate(uint32_t va, uint32_t& pa) {
+ void do_dma() {
+     // MAME do_dma: copies (len + 1) words from start to dst, both physical.
+     uint32_t words = g_dma_len + 1;
++    sound_sync();      // (it may copy to or from the sound board's memory)
+     Region* s = find_region(g_dma_src);
+     Region* d = find_region(g_dma_dst);
+     fprintf(stderr, "[dma] %08X -> %08X, %u words  (in %s)\n", g_dma_src, g_dma_dst, words, cur_func());
+     if (s && d && g_dma_src - s->base + words * 4 <= s->size && g_dma_dst - d->base + words * 4 <= d->size) {
+-        memcpy(d->data + (g_dma_dst - d->base), s->data + (g_dma_src - s->base), (size_t)words * 4);
++        if (s->data) memcpy(d->data + (g_dma_dst - d->base), s->data + (g_dma_src - s->base), (size_t)words * 4);
++        else for (uint32_t i = 0; i < words; i++) ((uint32_t*)(d->data + (g_dma_dst - d->base)))[i] = region_word(s, g_dma_src + i * 4);
+     } else {
+         hw_fatal("DMA outside known memory: %08X -> %08X (%u words)", g_dma_src, g_dma_dst, words);
+     }
+@@ -286,7 +323,8 @@ void write_hook(uint32_t pa, uint32_t v, uint32_t mask) {
+ uint32_t phys_read32(uint32_t pa) {
+     uint32_t v;
+     if (read_hook(pa, v)) return v;
+-    if (Region* r = find_region(pa)) return *(uint32_t*)(r->data + (pa - r->base));
++    if (Region* r = find_region(pa)) return region_word(r, pa);
++    if (pa - 0x05000000u < 0x01000000u) return 0;      // the empty half of the cartridge space
+     return 0xFFFFFFFFu;
+ }
+ 
+@@ -309,6 +347,7 @@ uint32_t access_read(uint32_t va, int size) {
+     uint32_t pa;
+     if (!translate(va, pa)) hw_fatal("read from unmapped address %08X (no TLB entry) in %s", va, cur_func());
+     if (pa - 0x1F808000u < 0x800) io_board_run();   // let the I/O MCU catch up before sharing RAM
++    if (pa - 0x60000000u < 0x01000000u) sound_sync();   // the sound board's memory
+     uint32_t w = phys_read32(pa & ~3u);
+     uint32_t v = size == 4 ? w
+                : size == 2 ? (w >> (16 * (1 - ((pa >> 1) & 1)))) & 0xFFFF
+@@ -321,6 +360,7 @@ void access_write(uint32_t va, uint32_t v, int size) {
+     uint32_t pa;
+     if (!translate(va, pa)) hw_fatal("write %08X to unmapped address %08X (no TLB entry) in %s", v, va, cur_func());
+     if (pa - 0x1F808000u < 0x800) io_board_run();
++    if (pa - 0x60000000u < 0x01000000u) sound_sync();   // the sound board's memory
+     if (pa >= HW_RAM_SIZE) log_io(va, pa, true, v, size);
+     phys_write(pa, v, size);
+ }
+@@ -362,7 +402,15 @@ const GameOption k_game_options[GOPT_COUNT] = {
+     {0x206B, 0, 1},   // DEMO SOUND         0 off, 1 on
+     {0x205F, 0, 1},   // CREDIT             0 off, 1 on: whether the credit count is shown
+     {0x203F, 0, 1},   // 1 COIN VS          0 off, 1 on
++    {0x2063, 0, 1},   // LANGUAGE           0 Japanese, 1 English (some of it is only read at power on)
+ };
++// Warriors Rage (addresses found by the Sixty-Four Samurai project, MIT). It keeps its 22 settings twice in the save memory
++// (+350C, +3564), with their sum at +35BC, and works from a copy in main memory.
++const GameOption k_game_options2[GOPT_COUNT] = {
++    {0x351B, 0, 1}, {0x354F, 0, 3}, {0x3557, 0, 1}, {0x3547, 0, 4}, {0x354B, 0, 4}, {0x3553, 0, 2}, {0x3563, 0, 1}, {0, 0, 0}, {0x350F, 0, 1}, {0, 0, 0},
++};
++const GameOption& game_option(int o) { return (g_game ? k_game_options2 : k_game_options)[o]; }
++uint32_t settings2_sum() { uint32_t sum = 0; for (uint32_t a = 0x1F80350Cu; a < 0x1F803564u; a += 4) sum += *hw_phys_words(a); return sum; }
+ uint8_t* nvram_byte(uint32_t off) { return (uint8_t*)hw_phys_words(0x1F800000 + (off & ~3u)) + ((off & 3) ^ 3); }
+ }
+ 
+@@ -370,6 +418,7 @@ uint8_t* nvram_byte(uint32_t off) { return (uint8_t*)hw_phys_words(0x1F800000 +
+ // its defaults a few seconds after power on, and would overwrite anything changed before that).
+ bool hw_game_options_ready(void) {
+     if (!g_ram) return false;
++    if (g_game) { const uint32_t sum = settings2_sum(); return sum && *hw_phys_words(0x1F8035BCu) == sum && *hw_phys_words(0x1F80350Cu) == *hw_phys_words(0x1F803564u); }
+     static const char sig[] = "BACKUP M";
+     for (int i = 0; i < 8; i++) if (*nvram_byte(0x2000 + i) != (uint8_t)sig[i]) return false;
+     return true;
+@@ -377,16 +426,24 @@ bool hw_game_options_ready(void) {
+ 
+ int hw_game_option_get(int option) {
+     if (option < 0 || option >= GOPT_COUNT || !hw_game_options_ready()) return -1;
+-    return *nvram_byte(k_game_options[option].nv);
++    return game_option(option).nv ? *nvram_byte(game_option(option).nv) : -1;
+ }
+ 
+ void hw_game_option_set(int option, int value) {
+     if (netplay_active()) return;      // online, the game's options are the host's and fixed for the session
+     if (option < 0 || option >= GOPT_COUNT || !hw_game_options_ready()) return;
+-    const GameOption& o = k_game_options[option];
++    const GameOption& o = game_option(option);
++    if (!o.nv) return;
+     if (value < o.lo) value = o.lo;
+     if (value > o.hi) value = o.hi;
+     *nvram_byte(o.nv) = (uint8_t)value;
++    if (g_game) {
++        const uint32_t off = o.nv - 0x350Cu;
++        *nvram_byte(0x3564 + off) = (uint8_t)value;
++        hw_write8(0x802423A0u + off, (uint8_t)value);
++        *hw_phys_words(0x1F8035BCu) = settings2_sum();
++    }
++    if (option == GOPT_LANGUAGE) *nvram_byte(0x2067) = (uint8_t)value;
+     fprintf(stderr, "[options] arcade option %d = %d\n", option, value);
+ }
+ 
+@@ -602,22 +659,53 @@ void hw_init(const HwConfig* cfg) {
+     g_cfg = *cfg;
+     std::string dir = cfg->rom_dir;
+ 
++#ifdef SS64_GPU3D
++    art2d_load(cfg->rom_dir, g_art_cache);      // (first: packing it takes 45 MB for a while)
++#endif
++    sound_load_samples(cfg->rom_dir);
+     g_ram = add_region(0x00000000, HW_RAM_SIZE, false, "main ram");
+ 
++#ifdef SS64_GPU3D
++    const uint32_t CART_SIZE = game().program_pairs * 0x800000u;      // the chips; the rest of the space reads as nothing (0)
++#else
++    constexpr uint32_t CART_SIZE = 0x02000000;
++#endif
+     // Cartridge program ROM, 32 MB at physical 0x04000000. Each pair of chips is
+     // interleaved 16 bits at a time (MAME: ROM_LOAD32_WORD_SWAP, even chip in the high half).
+-    uint8_t* cart = add_region(0x04000000, 0x02000000, true, "cart rom");
+-    const char* pairs[2][2] = {{"002-pro1a.81", "002-pro2a.82"}, {"002-pro3a.83", "002-pro4a.84"}};
+-    for (int p = 0; p < 2; p++) {
+-        auto lo = read_file(dir + "/sams64/" + pairs[p][0]);
+-        auto hi = read_file(dir + "/sams64/" + pairs[p][1]);
++#ifdef SS64_GPU3D
++    const bool packed = game().program_pairs > 2;    // Warriors Rage's 32 MB stay packed (17 MB)
++    const std::string keep = g_pack_dir.empty() ? "" : g_pack_dir + "/program2.bin";
++    bool have = false;
++    if (packed) {
++        g_regions.push_back({0x04000000, CART_SIZE, nullptr, true, "cart rom"}); g_last_region = nullptr;
++        g_cart_pack.begin(CART_SIZE / Packed::BLOCK, 64);
++        have = g_cart_pack.load(keep.c_str());
++        if (!have) g_cart_pack.begin(CART_SIZE / Packed::BLOCK, 64);
++    }
++    uint8_t* cart = packed ? nullptr : add_region(0x04000000, CART_SIZE, true, "cart rom");
++#else
++    constexpr bool have = false, packed = false;
++    uint8_t* cart = add_region(0x04000000, CART_SIZE, true, "cart rom");
++#endif
++    const std::string chips = dir + "/" + game().dir + "/";
++    for (int p = 0; p < game().program_pairs && !have; p++) {
++        auto lo = read_file(chips + game().program[p * 2]);
++        auto hi = read_file(chips + game().program[p * 2 + 1]);
++        static uint32_t part[1024];
+         uint32_t* out = (uint32_t*)(cart + p * 0x800000);
+         for (size_t i = 0; i < lo.size() / 2; i++) {
+             uint32_t h = (uint32_t)hi[i * 2 + 1] << 8 | hi[i * 2];
+             uint32_t l = (uint32_t)lo[i * 2 + 1] << 8 | lo[i * 2];
+-            out[i] = h << 16 | l;
++            if (!packed) { out[i] = h << 16 | l; continue; }
++#ifdef SS64_GPU3D
++            part[i & 1023] = h << 16 | l;
++            if ((i & 1023) == 1023) g_cart_pack.add(p * 2048 + (uint32_t)(i >> 10), (const uint8_t*)part);
++#endif
+         }
+     }
++#ifdef SS64_GPU3D
++    if (packed && !have) g_cart_pack.save(keep.empty() ? nullptr : keep.c_str());
++#endif
+ 
+     // BIOS: big-endian, 512 KB at 0x1FC00000.
+     // BIOS region decides the game's language: brom1 = Japan, bios_us = USA,
+@@ -689,7 +777,9 @@ void hw_events(uint8_t* rdram, recomp_context* ctx) {
+         input_sample_frame();        // controls for the next frame
+         { PerfTimer t(g_perf_sound); sound_frame(); }   // this frame's audio to the speakers / WAV
+         raise_irq(1u << 0);
++#ifndef SS64_3DS      // (the card is slow to write to)
+         if (g_frame <= 5 || g_frame % 60 == 0) fprintf(stderr, "[frame] %u  (%llu calls)\n", g_frame, (unsigned long long)g_ticks);
++#endif
+         {
+             // Diagnostics (env SAMS64_LOGVBL): which function the game is in when each vblank
+             // arrives. If it's always the idle wait loop, the game finishes its work in time.
+@@ -775,7 +865,7 @@ void hw_events(uint8_t* rdram, recomp_context* ctx) {
+         g_cop0_status = (saved_status & ~0x1Fu) | 1u;
+         ctx->status_reg = g_cop0_status;
+         const uint32_t handler = hw_read32(0x80000400u + level * 4);
+-        ctx->r31 = (gpr)(int32_t)0x80000928u;
++        ctx->r31 = (gpr)(int32_t)game().irq_return;
+         get_function((int32_t)handler)(rdram, ctx);
+         hw_write8(0x80000460u + level, nest);
+         *ctx = saved;
+diff --git a/recomp/runtime/hw.h b/recomp/runtime/hw.h
+index fa21c09..ac6d45d 100644
+--- a/recomp/runtime/hw.h
++++ b/recomp/runtime/hw.h
+@@ -28,7 +28,7 @@ void hw_report(void);                  // prints the hardware access summary
+ // The arcade's own operator settings (Test menu: GAME OPTIONS and COIN/CREDIT SETTING), for the pause menu's
+ // Game and Rules pages. Values are the game's own numbers (hw.cpp has the table).
+ enum HwGameOption { GOPT_FREE_PLAY, GOPT_DIFFICULTY, GOPT_CONTINUE, GOPT_MATCH_CPU, GOPT_MATCH_VS, GOPT_VIOLENCE,
+-                    GOPT_DEMO_SOUND, GOPT_CREDIT_SHOWN, GOPT_COIN_VS, GOPT_COUNT };
++                    GOPT_DEMO_SOUND, GOPT_CREDIT_SHOWN, GOPT_COIN_VS, GOPT_LANGUAGE, GOPT_COUNT };
+ bool hw_game_options_ready(void);           // false until the game has set up / loaded its settings
+ int  hw_game_option_get(int option);        // -1 when not ready
+ void hw_game_option_set(int option, int value);   // saved (nvram) and applied to the running game
+@@ -84,6 +84,7 @@ void sound_frame(void);
+ uint32_t sound_main_read(uint32_t pa);
+ void sound_main_write(uint32_t pa, uint32_t v, uint32_t mask);
+ void sound_report(void);
++void sound_sync(void);                 // threaded: wait until the sound board has caught up
+ 
+ // 3D (video3d.cpp)
+ void video3d_init(const char* rom_dir);
+@@ -100,6 +101,17 @@ uint32_t hw_cop0_count(void);
+ }
+ #endif
+ 
++#ifdef __cplusplus
++// Sound board on another core (sound.cpp). The platform supplies the waiting and waking.
++struct SoundThreadOps { void (*wake)(void); void (*progress)(void); void (*wait_progress)(void); };
++void sound_thread_start(const SoundThreadOps& ops);    // after hw_init; then call sound_thread_work from the thread
++bool sound_thread_work(void);
++bool sound_threaded(void);
++void sound_mixer_start(const SoundThreadOps& ops);     // the mixing on yet another core
++bool sound_mixer_work(void);
++void sound_mixer_sync(void);
++#endif
++
+ static inline void hw_on_function_entry(uint8_t* rdram, recomp_context* ctx, const char* name) {
+     g_func_ring[g_func_ring_pos++ & (HW_FUNC_RING - 1)] = name;
+     if (++g_ticks >= g_next_event) hw_events(rdram, ctx);
+diff --git a/recomp/runtime/hw_mem.h b/recomp/runtime/hw_mem.h
+index 49748c8..c2444c4 100644
+--- a/recomp/runtime/hw_mem.h
++++ b/recomp/runtime/hw_mem.h
+@@ -15,7 +15,11 @@ extern "C" {
+ #endif
+ 
+ extern uint8_t* g_ram;                 // 16 MB main RAM
++#ifdef SS64_3DS
++#define HW_RAM_SIZE 0x00400000u      // the board has 16 MB; both games only ever use the first 4
++#else
+ #define HW_RAM_SIZE 0x01000000u
++#endif
+ 
+ uint32_t hw_read32(uint32_t vaddr);
+ uint16_t hw_read16(uint32_t vaddr);
+@@ -37,30 +41,17 @@ static inline int64_t hw_ram_offset(uint32_t a) {
+     return -1;
+ }
+ 
+-static inline uint32_t mem_r32(uint32_t a) {
+-    int64_t o = hw_ram_offset(a);
+-    return o >= 0 ? *(uint32_t*)(g_ram + o) : hw_read32(a);
+-}
+-static inline uint16_t mem_r16(uint32_t a) {
+-    int64_t o = hw_ram_offset(a);
+-    return o >= 0 ? *(uint16_t*)(g_ram + (o ^ 2)) : hw_read16(a);
+-}
+-static inline uint8_t mem_r8(uint32_t a) {
+-    int64_t o = hw_ram_offset(a);
+-    return o >= 0 ? g_ram[o ^ 3] : hw_read8(a);
+-}
+-static inline void mem_w32(uint32_t a, uint32_t v) {
+-    int64_t o = hw_ram_offset(a);
+-    if (o >= 0) *(uint32_t*)(g_ram + o) = v; else hw_write32(a, v);
+-}
+-static inline void mem_w16(uint32_t a, uint16_t v) {
+-    int64_t o = hw_ram_offset(a);
+-    if (o >= 0) *(uint16_t*)(g_ram + (o ^ 2)) = v; else hw_write16(a, v);
+-}
+-static inline void mem_w8(uint32_t a, uint8_t v) {
+-    int64_t o = hw_ram_offset(a);
+-    if (o >= 0) g_ram[o ^ 3] = v; else hw_write8(a, v);
+-}
++// The same test in one step: 0x80xxxxxx or 0xA0xxxxxx. Always built into the caller: these run tens of thousands
++// of times a game step, and a call plus a 64-bit offset cost more than the access itself on a 32-bit processor.
++#define HW_IN_RAM(a) __builtin_expect(((a) & 0xDF000000u) == 0x80000000u, 1)
++#define HW_RAM_AT(a) (g_ram + ((a) & (HW_RAM_SIZE - 1)))
++#define HW_MEM_FN static inline __attribute__((always_inline))
++HW_MEM_FN uint32_t mem_r32(uint32_t a) { return HW_IN_RAM(a) ? *(uint32_t*)HW_RAM_AT(a) : hw_read32(a); }
++HW_MEM_FN uint16_t mem_r16(uint32_t a) { return HW_IN_RAM(a) ? *(uint16_t*)HW_RAM_AT(a ^ 2) : hw_read16(a); }
++HW_MEM_FN uint8_t mem_r8(uint32_t a) { return HW_IN_RAM(a) ? *HW_RAM_AT(a ^ 3) : hw_read8(a); }
++HW_MEM_FN void mem_w32(uint32_t a, uint32_t v) { if (HW_IN_RAM(a)) *(uint32_t*)HW_RAM_AT(a) = v; else hw_write32(a, v); }
++HW_MEM_FN void mem_w16(uint32_t a, uint16_t v) { if (HW_IN_RAM(a)) *(uint16_t*)HW_RAM_AT(a ^ 2) = v; else hw_write16(a, v); }
++HW_MEM_FN void mem_w8(uint32_t a, uint8_t v) { if (HW_IN_RAM(a)) *HW_RAM_AT(a ^ 3) = v; else hw_write8(a, v); }
+ 
+ #ifdef __cplusplus
+ // Proxy objects so that the generated "MEM_W(off, reg) = value;" statements and
+diff --git a/recomp/runtime/input.cpp b/recomp/runtime/input.cpp
+index 566415b..fc0e689 100644
+--- a/recomp/runtime/input.cpp
++++ b/recomp/runtime/input.cpp
+@@ -51,6 +51,7 @@ bool script_held(const char* name) {
+ 
+ } // namespace
+ 
++void input_release_script(void) { g_use_script = false; }     // from here on the player's own buttons
+ void input_set_script(const char* script) {
+     g_use_script = true;
+     std::string s = script;
+diff --git a/recomp/runtime/io_board.cpp b/recomp/runtime/io_board.cpp
+index 1c93810..fb4883e 100644
+--- a/recomp/runtime/io_board.cpp
++++ b/recomp/runtime/io_board.cpp
+@@ -82,8 +82,9 @@ extern "C" void io_board_run(void) {
+     const uint64_t elapsed = now - g_last_tick;
+     g_last_tick = now;
+     const uint64_t num = elapsed * MCU_CYCLES_PER_FRAME + g_cycle_remainder;
+-    const int cycles = (int)(num / g_ticks_per_frame);
+-    g_cycle_remainder = num % g_ticks_per_frame;
++    int cycles;                            // (32 bits when they are enough: far cheaper on the 3DS)
++    if (num >> 32) { cycles = (int)(num / g_ticks_per_frame); g_cycle_remainder = num % g_ticks_per_frame; }
++    else { const uint32_t n = (uint32_t)num, q = n / g_ticks_per_frame; cycles = (int)q; g_cycle_remainder = n - q * g_ticks_per_frame; }
+     if (cycles > 0) g_mcu.run(cycles);
+     if (g_int0 && now >= g_int0_off_at) { g_mcu.set_input_line(0, false); g_int0 = false; }
+ }
+diff --git a/recomp/runtime/iomcu/tlcs870.cpp b/recomp/runtime/iomcu/tlcs870.cpp
+index be0f2f6..1909785 100644
+--- a/recomp/runtime/iomcu/tlcs870.cpp
++++ b/recomp/runtime/iomcu/tlcs870.cpp
+@@ -40,6 +40,15 @@
+ #include <cstdio>
+ #include <cstring>
+ 
++#ifdef SS64_XLATE
++struct Tlcs870::Xl
++{
++#include "mcu_xlate.inc"
++	static uint16_t map[0x8000];          // address - 0x8000 -> number in xl_entries (0xffff: none)
++};
++uint16_t Tlcs870::Xl::map[0x8000];
++#endif
++
+ Tlcs870::Tlcs870()
+ {
+ 	std::memset(m_rom, 0, sizeof(m_rom));
+@@ -63,6 +72,14 @@ void Tlcs870::load_rom(const uint8_t* data, size_t size)
+ 	}
+ 	std::memset(m_rom, 0, sizeof(m_rom));
+ 	std::memcpy(m_rom + (sizeof(m_rom) - size), data, size);
++#ifdef SS64_XLATE
++	uint32_t h = 2166136261u;
++	for (uint8_t b : m_rom) h = (h ^ b) * 16777619u;
++	m_xl_on = h == Xl::XL_HASH;
++	std::memset(Xl::map, 0xff, sizeof(Xl::map));
++	for (uint32_t i = 0; i < sizeof(Xl::xl_entries) / sizeof(Xl::xl_entries[0]); i++)
++		Xl::map[Xl::xl_entries[i].at - 0x8000] = uint16_t(i);
++#endif
+ }
+ 
+ void Tlcs870::logf(const char* fmt, ...)
+@@ -274,6 +291,8 @@ void Tlcs870::port_w(int n, uint8_t data)
+ 
+ void Tlcs870::run_timers(uint64_t upto)
+ {
++	if (upto < m_next_timer)
++		return;
+ 	for (;;)
+ 	{
+ 		int best = -1;
+@@ -287,7 +306,13 @@ void Tlcs870::run_timers(uint64_t upto)
+ 			}
+ 		}
+ 		if (best < 0)
++		{
++			m_next_timer = NEVER;
++			for (int t = 0; t < TMR_COUNT; t++)
++				if (m_timer_deadline[t] < m_next_timer)
++					m_next_timer = m_timer_deadline[t];
+ 			return;
++		}
+ 		const uint64_t saved = m_now;
+ 		m_now = when; // a timer that re-arms itself does so relative to its own expiry time
+ 		m_timer_deadline[best] = NEVER;
+@@ -514,25 +539,11 @@ void Tlcs870::set_irq_line(int irqline, int state)
+ 
+ void Tlcs870::check_interrupts()
+ {
+-	// priority 0-2 are non-maskable, and should have already been processed before we get here
+-	for (int priority = 0; priority <= 15; priority++)
+-	{
+-		if (priority >= 3) // only priorities 0,1,2 are non-maskable
+-		{
+-			if (!(m_EIR & 1))
+-				continue; // maskable interrupts are disabled
+-
+-			if (m_IL & (1 << priority))
+-			{
+-				take_interrupt(priority);
+-				return;
+-			}
+-		}
+-		else
+-		{
+-			// TODO (MAME): handle non-maskable here
+-		}
+-	}
++	// priorities 0-2 are non-maskable and not handled here (MAME TODO); of 3-15 the lowest number goes first.
++	// (This used to test the 16 priorities one by one, after every instruction.)
++	const uint32_t pending = m_IL & 0xfff8u;
++	if (pending && (m_EIR & 1))
++		take_interrupt(__builtin_ctz(pending));
+ }
+ 
+ void Tlcs870::take_interrupt(int priority)
+@@ -554,6 +565,11 @@ void Tlcs870::take_interrupt(int priority)
+     Execution
+ *************************************************************************************************************/
+ 
++
++#ifdef SS64_PCHIST
++extern "C" { unsigned g_mcu_hist[0x10000]; }
++#endif
++
+ int Tlcs870::run(int cycles)
+ {
+ 	if (cycles <= 0)
+@@ -562,9 +578,32 @@ int Tlcs870::run(int cycles)
+ 	int executed = 0;
+ 	while (executed < cycles)
+ 	{
++#ifdef SS64_XLATE
++		// Translated blocks only run while no interrupt can be taken and no timer comes due (m_xl_limit).
++		if (m_xl_on && m_pc >= 0x8000 && !((m_IL & 0xfff8) && (m_EIR & 1)))
++		{
++			const uint32_t n = Xl::map[(m_pc - 0x8000) & 0x7fff];
++			if (n != 0xffff)
++			{
++				const uint64_t due = m_next_timer > m_total_cycles ? m_next_timer - m_total_cycles : 0;
++				m_xl_limit = due < uint64_t(cycles - executed) ? int32_t(due) : cycles - executed;
++				Xl::xl_fn[Xl::xl_entries[n].region](*this, Xl::xl_entries[n].entry);
++				if (m_xl_used)
++				{
++					executed += m_xl_used;
++					m_total_cycles += m_xl_used;
++					m_now = m_total_cycles;
++					continue;
++				}
++			}
++		}
++#endif
+ 		check_interrupts();
+ 
+ 		m_prvpc = m_pc;
++#ifdef SS64_PCHIST
++		g_mcu_hist[m_pc & 0xFFFF]++;
++#endif
+ 
+ 		m_addr = m_pc;
+ 		m_tmppc = uint16_t(m_addr); // used for jumps etc.
+diff --git a/recomp/runtime/iomcu/tlcs870.h b/recomp/runtime/iomcu/tlcs870.h
+index a6d034d..9526b4b 100644
+--- a/recomp/runtime/iomcu/tlcs870.h
++++ b/recomp/runtime/iomcu/tlcs870.h
+@@ -137,7 +137,8 @@ private:
+ 	enum { TMR_SIO0, TMR_SIO1, TMR_TC1, TMR_TC2, TMR_TC3, TMR_TC4, TMR_COUNT };
+ 	uint64_t m_timer_deadline[TMR_COUNT];
+ 	uint64_t m_now = 0;  // cycle count at the start of the current instruction
+-	void timer_adjust(int t, uint64_t delay) { m_timer_deadline[t] = m_now + delay; }
++	uint64_t m_next_timer = 0;  // no deadline is earlier than this, so nothing needs a look before it
++	void timer_adjust(int t, uint64_t delay) { m_timer_deadline[t] = m_now + delay; if (m_timer_deadline[t] < m_next_timer) m_next_timer = m_timer_deadline[t]; }
+ 	void timer_cancel(int t) { m_timer_deadline[t] = NEVER; }
+ 	void run_timers(uint64_t upto);
+ 	void timer_fire(int t);
+@@ -250,6 +251,13 @@ private:
+ 	uint8_t get_PSW() const { return uint8_t((m_F & 0xf0) | (m_RBS & 0x0f)); }
+ 	void set_PSW(uint8_t data) { m_F = data & 0xf0; m_RBS = data & 0x0f; }
+ 
++	// The translated firmware (SS64_XLATE, build/gen/mcu_xlate.inc), used when the ROM is the one that was translated.
++	struct Xl;
++	friend struct Xl;
++	bool m_xl_on = false;
++	int32_t m_xl_limit = 0, m_xl_used = 0;
++	uint8_t xl_port_r(int n) { m_read_input_port = 1; return port_r(n); }
++
+ 	// tlcs870_ops.cpp
+ 	void decode();
+ 	void do_illegal(uint8_t opbyte0);
+diff --git a/recomp/runtime/l7a1045.cpp b/recomp/runtime/l7a1045.cpp
+index ea403cd..2e77256 100644
+--- a/recomp/runtime/l7a1045.cpp
++++ b/recomp/runtime/l7a1045.cpp
+@@ -51,13 +51,16 @@ const std::array<std::array<int32_t, 8>, 0x1000>& coefficients() {
+ 
+ void L7A1045::init(std::vector<uint8_t> sample_rom) {
+     m_rom = std::move(sample_rom);
++    m_romp = m_rom.data(); m_romn = (uint32_t)m_rom.size();
+     m_ram.assign(0x20000, 0);
++    m_mix.assign(MIX_SAMPLES * 2, 0);
+     coefficients();
+     reset();
+ }
+ 
+ void L7A1045::reset() {
+     m_key = 0;
++    for (auto& w : m_window) w.ready = false;
+     for (auto& v : m_voice) v.history_count = 0;
+ }
+ 
+@@ -113,57 +116,157 @@ int32_t L7A1045::interpolated_sample(const Voice& voice, uint32_t address, uint3
+     return (result < 0) ? (int32_t)-((-result + (int64_t(1) << 29)) >> 30) : (int32_t)((result + (int64_t(1) << 29)) >> 30);
+ }
+ 
+-void L7A1045::generate(int32_t* out, int count) {
+-    for (int j = 0; j < count * 2; j++) out[j] = 0;
+-    for (int i = 0; i < NUM_VOICES; i++) {
+-        if (!(m_key & (1u << i))) continue;
+-        Voice* vptr = &m_voice[i];
+-        const uint32_t start = vptr->start, end = vptr->end, step = vptr->step;
+-        uint32_t pos = vptr->pos, frac = vptr->frac;
+-        for (int j = 0; j < count; j++) {
+-            const uint32_t previous_address = start + pos;
+-            const uint32_t advance = frac >> 12;
++// Each voice is mixed on its own, up to the moment something about *it* changes (catch_up), and all of them at
++// the end of a frame (finish). The voices don't influence each other, so the sum is the same as mixing them side
++// by side, but the pieces are long instead of two or three samples each.
++void L7A1045::catch_up(int voice, uint64_t target) {
++    if (target <= m_done[voice]) return;
++    if (m_key & (1u << voice)) render(m_voice[voice], m_window[voice], &m_mix[(size_t)(m_done[voice] - m_base) * 2], (int)(target - m_done[voice]));
++    m_done[voice] = target;
++}
++void L7A1045::follow(int voice, uint64_t target) {
++    if (target <= m_done[voice]) return;
++    uint32_t n = (uint32_t)(target - m_done[voice]);
++    m_done[voice] = target;
++    if (!(m_key & (1u << voice))) return;
++    Voice& v = m_voice[voice];
++    // (all of this is what render() does one sample at a time)
++    const uint32_t e = v.env_pos + n * v.env_step, es = e >> 8, f = v.flt_pos + n * v.flt_step, fs = f >> 8;
++    v.env_pos = e & 0xff; v.flt_pos = f & 0xff;
++    if (v.env_volume < v.env_target) v.env_volume += (uint16_t)std::min<uint32_t>(es, v.env_target - v.env_volume);
++    else v.env_volume -= (uint16_t)std::min<uint32_t>(es, v.env_volume - v.env_target);
++    if (v.flt_freq < v.flt_target) v.flt_freq += (uint16_t)std::min<uint32_t>(fs, v.flt_target - v.flt_freq);
++    else v.flt_freq -= (uint16_t)std::min<uint32_t>(fs, v.flt_freq - v.flt_target);
++    const bool plays = v.end > v.start;
++    while (n) {
++        const uint32_t acc = v.frac + (n - 1) * v.step, to = v.pos + (acc >> 12);
++        if (!plays || v.start + to < v.end) { v.pos = to; v.frac = (acc & 0xfff) + v.step; return; }
++        // reaches the end: the first sample k (1..n) at which it does, then back by the loop length
++        const uint32_t room = (v.end - v.start) > v.pos ? v.end - v.start - v.pos : 0;     // whole samples to go
++        uint32_t k = 1;
++        if (room && v.frac < (room << 12)) k = ((room << 12) - v.frac + v.step - 1) / v.step + 1;
++        const uint32_t at = v.frac + (k - 1) * v.step;
++        v.pos = (v.end - v.start) - v.loop_start; v.frac = (at & 0xfff) + v.step;
++        n -= k;
++    }
++}
++// Voices that play from RAM, which is about to be written to, and voice 0, whose position DMA uses.
++void L7A1045::catch_up_dma(uint64_t target) {
++    for (int i = 0; i < NUM_VOICES; i++)
++        if (i == 0 || m_voice[i].sample_type == 0) catch_up(i, target);
++}
++void L7A1045::finish(uint64_t target, std::vector<int16_t>& out) {
++    if (target <= m_base) return;
++    for (int i = 0; i < NUM_VOICES; i++) catch_up(i, target);
++    const size_t n = (size_t)(target - m_base) * 2, at = out.size();
++    out.resize(at + n);
++    for (size_t j = 0; j < n; j++) { out[at + j] = (int16_t)std::clamp(m_mix[j], -32768, 32767); m_mix[j] = 0; }
++    m_base = target;
++}
++
++// The eight samples around the play position (three behind, the current one, four ahead) are kept decoded, in a
++// ring written twice so that they can always be read in a row, because most output samples move by one input
++// sample or none. The numbers are exactly those of advance_history() + interpolated_sample() + MAME's filter.
++void L7A1045::render(Voice& v, Window& win, int32_t* out, int count) {
++    const auto& table = coefficients();
++    const uint32_t start = v.start, end = v.end, step = v.step, loop_length = v.loop_start;
++    const uint8_t type = v.sample_type;
++    const bool silent = type > 1;                         // (such a voice still moves its position and filter)
++    const bool plays = end > start, valid_loop = plays && loop_length && loop_length <= end - start;
++    uint32_t pos = v.pos, frac = v.frac, last = win.last, at = win.at;
++    int32_t* const ring = win.ring;
++    bool ready = win.ready && type == 1;                  // (RAM can have been written to since the last piece)
++    auto next = [&](uint32_t a) { return ++a == end ? end - loop_length : a; };
++    auto put = [&](int32_t s) { ring[at] = ring[at + 8] = s; at = (at + 1) & 7; };
++    auto fill = [&](uint32_t address) {
++        at = 0;
++        for (int h = 2; h >= 0; h--) put(h < v.history_count ? read_sample(type, v.sample_history[h]) : 0);
++        put(read_sample(type, address));
++        for (int t = 4; t < 8; t++) { address = next(address); put(read_sample(type, address)); }
++        last = address;
++        ready = true;
++    };
++    int32_t fb = v.b, fl = v.l;
++    uint32_t env_pos = v.env_pos, flt_pos = v.flt_pos, volume = v.env_volume, freq = v.flt_freq;
++    const uint32_t env_step = v.env_step, env_target = v.env_target, flt_step = v.flt_step, flt_target = v.flt_target;
++    const int32_t resonance = v.flt_resonance;
++    int32_t gain_l = (int32_t)(v.l_volume * volume), gain_r = (int32_t)(v.r_volume * volume);
++    for (; count > 0; count--, out += 2) {
++        const uint32_t advance = frac >> 12;
++        if (advance) {
++            const uint32_t previous = start + pos;
+             pos += advance;
+             frac &= 0xfff;
+-            if ((end > start) && ((start + pos) >= end)) {
+-                if (previous_address < end) advance_history(*vptr, previous_address, end - previous_address);
+-                else vptr->history_count = 0;
+-                pos = (vptr->end - vptr->start) - vptr->loop_start;
++            if (plays && start + pos >= end) {
++                if (previous < end) advance_history(v, previous, end - previous);
++                else v.history_count = 0;
++                pos = (end - start) - loop_length;
++                ready = false;
++            } else if (advance == 1) {
++                v.sample_history[2] = v.sample_history[1]; v.sample_history[1] = v.sample_history[0]; v.sample_history[0] = previous;
++                if (v.history_count < 3) v.history_count++;
++                if (ready) { last = next(last); put(read_sample(type, last)); }
+             } else {
+-                advance_history(*vptr, previous_address, advance);
++                advance_history(v, previous, advance);
++                if (ready && advance <= 4) for (uint32_t n = advance; n; n--) { last = next(last); put(read_sample(type, last)); }
++                else ready = false;
+             }
+-            const int32_t sample = interpolated_sample(*vptr, start + pos, frac);
+-            frac += step;
+-
+-            vptr->env_pos += vptr->env_step;
+-            const int steps = (int)(vptr->env_pos / 0x100);
+-            if (steps > 0) {
+-                if (vptr->env_volume < vptr->env_target) vptr->env_volume += (uint16_t)std::min(steps, vptr->env_target - vptr->env_volume);
+-                else if (vptr->env_volume > vptr->env_target) vptr->env_volume -= (uint16_t)std::min(steps, vptr->env_volume - vptr->env_target);
++        } else if (plays && start + pos >= end) {         // (standing at or past the end: see the loop above)
++            v.history_count = 0;
++            pos = (end - start) - loop_length;
++            ready = false;
++        }
++        const uint32_t address = start + pos;
++        int32_t sample = 0;
++        if (!silent) {
++            if (!ready) fill(address);
++            const int32_t* const w = ring + at;
++            if (!frac || address < start || address >= end || (!valid_loop && end - address <= 4)) sample = w[3];
++            else {
++                const int32_t* const c = table[frac].data();
++                int64_t sum = (int64_t)w[0] * c[0];
++                sum += (int64_t)w[1] * c[1]; sum += (int64_t)w[2] * c[2]; sum += (int64_t)w[3] * c[3];
++                sum += (int64_t)w[4] * c[4]; sum += (int64_t)w[5] * c[5]; sum += (int64_t)w[6] * c[6]; sum += (int64_t)w[7] * c[7];
++                sample = sum < 0 ? (int32_t)-((-sum + (int64_t(1) << 29)) >> 30) : (int32_t)((sum + (int64_t(1) << 29)) >> 30);
+             }
+-            vptr->env_pos &= 0xff;
++        }
++        frac += step;
+ 
+-            vptr->flt_pos += vptr->flt_step;
+-            const int flt_steps = (int)(vptr->flt_pos / 0x100);
+-            if (flt_steps > 0) {
+-                if (vptr->flt_freq < vptr->flt_target) vptr->flt_freq += (uint16_t)std::min(flt_steps, vptr->flt_target - vptr->flt_freq);
+-                else if (vptr->flt_freq > vptr->flt_target) vptr->flt_freq -= (uint16_t)std::min(flt_steps, vptr->flt_freq - vptr->flt_target);
++        env_pos += env_step;
++        if (env_pos >= 0x100) {
++            const uint32_t steps = env_pos >> 8;
++            env_pos &= 0xff;
++            if (volume != env_target) {
++                if (volume < env_target) volume += std::min(steps, env_target - volume);
++                else volume -= std::min(steps, volume - env_target);
++                gain_l = (int32_t)(v.l_volume * volume); gain_r = (int32_t)(v.r_volume * volume);
+             }
+-            vptr->flt_pos &= 0xff;
+-
+-            // Chamberlin low-pass filter (see MAME)
+-            const int64_t h = int64_t(sample) - vptr->l - vptr->b + ((int64_t(vptr->flt_resonance) * vptr->b) >> 4);
+-            vptr->b += (int32_t)((vptr->flt_freq * h) >> 15);
+-            vptr->l += (int32_t)((int64_t(vptr->flt_freq) * vptr->b) >> 15);
++        }
++        flt_pos += flt_step;
++        if (flt_pos >= 0x100) {
++            const uint32_t steps = flt_pos >> 8;
++            flt_pos &= 0xff;
++            if (freq < flt_target) freq += std::min(steps, flt_target - freq);
++            else if (freq > flt_target) freq -= std::min(steps, freq - flt_target);
++        }
+ 
+-            const int64_t fout = vptr->l;
+-            out[j * 2 + 0] += (int32_t)((fout * (int64_t)(uint64_t(vptr->l_volume) * uint64_t(vptr->env_volume))) >> 24);
+-            out[j * 2 + 1] += (int32_t)((fout * (int64_t)(uint64_t(vptr->r_volume) * uint64_t(vptr->env_volume))) >> 24);
+-            // Individual outputs (rear / subwoofer sends) aren't mixed into the stereo pair.
++        // Chamberlin low-pass filter (see MAME). 32 bits are enough unless the filter has run away.
++        constexpr uint32_t limit = 1u << 26;
++        if (__builtin_expect((uint32_t)fb + limit < 2 * limit && (uint32_t)fl + limit < 2 * limit, 1)) {
++            const int32_t h = sample - fl - fb + ((resonance * fb) >> 4);
++            fb += (int32_t)(((int64_t)(int32_t)freq * h) >> 15);
++        } else {
++            const int64_t h = int64_t(sample) - fl - fb + ((int64_t(resonance) * fb) >> 4);
++            fb += (int32_t)(((int64_t)freq * h) >> 15);
+         }
+-        vptr->pos = pos;
+-        vptr->frac = frac;
++        fl += (int32_t)(((int64_t)(int32_t)freq * fb) >> 15);
++        out[0] += (int32_t)(((int64_t)fl * gain_l) >> 24);
++        out[1] += (int32_t)(((int64_t)fl * gain_r) >> 24);
++        // Individual outputs (rear / subwoofer sends) aren't mixed into the stereo pair.
+     }
++    v.pos = pos; v.frac = frac; v.b = fb; v.l = fl;
++    v.env_pos = env_pos; v.flt_pos = flt_pos; v.env_volume = (uint16_t)volume; v.flt_freq = (uint16_t)freq;
++    win.last = last; win.at = at; win.ready = ready;
+ }
+ 
+ void L7A1045::io_write(uint32_t offset, uint16_t data, uint16_t mem_mask) {
+@@ -232,6 +335,7 @@ void L7A1045::voiceregs_w(int offset, uint16_t data) {
+         }
+     }
+ 
++    if (m_cur_register <= L6028_Loop_Start) m_window[m_cur_channel].ready = false;
+     switch (m_cur_register) {
+     case L6028_Start:
+         vptr->start = (uint32_t)((r >> 12) & 0x00ffffff);
+@@ -295,6 +399,7 @@ void L7A1045::control_w(uint16_t data) {
+         vptr->frac = 0; vptr->pos = 0; vptr->history_count = 0; vptr->flt_pos = 0;
+         vptr->l = vptr->b = 0; vptr->env_pos = 0;
+         m_key |= 1u << m_cur_channel;
++        m_window[m_cur_channel].ready = false;
+         recalc_loop_start(vptr);
+     }
+     // DMA start/stop: the owner (sound.cpp) checks dma_running() and raises DRQ every 8 samples.
+@@ -307,6 +412,7 @@ uint16_t L7A1045::dma_r16_cb() {
+     if (drq_handler) drq_handler(false);
+     m_voice[0].pos++;
+     m_voice[0].history_count = 0;
++    m_window[0].ready = false;
+     return (m_voice[0].sample_type == 1) ? rom_word(byteoffs & 0x1ffffff) : ram_word(byteoffs);
+ }
+ 
+@@ -317,4 +423,5 @@ void L7A1045::dma_w16_cb(uint16_t data) {
+     else ram_write_word(byteoffs, data);
+     m_voice[0].pos++;
+     m_voice[0].history_count = 0;
++    m_window[0].ready = false;
+ }
+diff --git a/recomp/runtime/l7a1045.h b/recomp/runtime/l7a1045.h
+index e7be20c..8decdf4 100644
+--- a/recomp/runtime/l7a1045.h
++++ b/recomp/runtime/l7a1045.h
+@@ -26,8 +26,16 @@ public:
+     uint16_t dma_r16_cb();
+     void dma_w16_cb(uint16_t data);
+ 
+-    // Generate `count` stereo samples (int32 accumulators, 16-bit range) into out[2*count].
+-    void generate(int32_t* out, int count);
++    // Mixing. Times are sample numbers since the start. catch_up: one voice, before something about it changes;
++    // finish: all voices, and hand over the mixed stereo samples. At most MIX_SAMPLES between two finish() calls.
++    static constexpr int MIX_SAMPLES = 2048;
++    void catch_up(int voice, uint64_t target);
++    void catch_up_dma(uint64_t target);
++    // For a copy of the chip that makes no sound: move one voice on, as catch_up would.
++    void follow(int voice, uint64_t target);
++    void share_rom(const L7A1045& o) { m_romp = o.m_romp; m_romn = o.m_romn; }
++    void finish(uint64_t target, std::vector<int16_t>& out);
++    int current_voice() const { return m_cur_channel; }
+ 
+     // DMA timer (MAME: fires every 64 clocks = 8 output samples while DMA is started).
+     bool dma_running() const { return (m_control >> 6) & 1; }
+@@ -46,7 +54,14 @@ private:
+         uint8_t send_dest = 0, send_level = 0, sample_type = 0;
+     };
+ 
++    struct Window { int32_t ring[16] = {}; uint32_t at = 0, last = 0; bool ready = false; };   // see render()
++
+     Voice m_voice[NUM_VOICES];
++    Window m_window[NUM_VOICES];
++    uint64_t m_done[NUM_VOICES] = {}, m_base = 0;    // each voice is mixed up to m_done; m_mix starts at m_base
++    std::vector<int32_t> m_mix;
++    const uint8_t* m_romp = nullptr; uint32_t m_romn = 0;
++    void render(Voice& v, Window& w, int32_t* out, int count);
+     uint32_t m_key = 0;
+     uint16_t m_control = 0;
+     uint8_t m_cur_channel = 0, m_cur_register = 0;
+@@ -62,6 +77,7 @@ public:
+         const L7A1045* b = (const L7A1045*)before;
+         memcpy((void*)&m_rom, (const void*)&b->m_rom, sizeof m_rom);
+         memcpy((void*)&m_ram, (const void*)&b->m_ram, sizeof m_ram);
++        memcpy((void*)&m_mix, (const void*)&b->m_mix, sizeof m_mix);
+         memcpy((void*)&drq_handler, (const void*)&b->drq_handler, sizeof drq_handler);
+     }
+     const std::vector<uint8_t>& rom() const { return m_rom; }   // for the probe (probe.h)
+@@ -69,7 +85,7 @@ private:
+ 
+     uint16_t ram_word(uint32_t byteaddr) const;
+     void ram_write_word(uint32_t byteaddr, uint16_t v);
+-    uint8_t rom_byte(uint32_t addr) const { return addr < m_rom.size() ? m_rom[addr] : 0; }
++    uint8_t rom_byte(uint32_t addr) const { return addr < m_romn ? m_romp[addr] : 0; }
+     uint16_t rom_word(uint32_t byteaddr) const { return (uint16_t)(rom_byte(byteaddr) | rom_byte(byteaddr + 1) << 8); }
+ 
+     void voice_select_w(uint16_t data, uint16_t mem_mask);
+diff --git a/recomp/runtime/romfs.cpp b/recomp/runtime/romfs.cpp
+index 5afb181..1013cf4 100644
+--- a/recomp/runtime/romfs.cpp
++++ b/recomp/runtime/romfs.cpp
+@@ -6,7 +6,11 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <map>
++#ifdef SS64_3DS
++namespace std { struct mutex {}; template <class T> struct lock_guard { explicit lock_guard(T&) {} }; }   // one thread only
++#else
+ #include <mutex>
++#endif
+ 
+ namespace {
+ 
+@@ -300,7 +304,10 @@ const Where* lookup(const std::string& path, Dir** dir_out, std::string* rom_dir
+     if (!split(path, rom_dir, key)) return nullptr;
+     Dir& d = dir_for(rom_dir);
+     auto it = d.files.find(key);
+-    if (it == d.files.end()) return nullptr;
++    if (it == d.files.end()) {              // not in the list: "<set>/<file>" is <file> in <set>.zip
++        const size_t s = key.find('/');
++        it = d.files.emplace(key, Where{key.substr(0, s) + ".zip", key.substr(s + 1)}).first;
++    }
+     *dir_out = &d;
+     *rom_dir_out = rom_dir;
+     return &it->second;
+diff --git a/recomp/runtime/sound.cpp b/recomp/runtime/sound.cpp
+index 06a82a5..8fd98df 100644
+--- a/recomp/runtime/sound.cpp
++++ b/recomp/runtime/sound.cpp
+@@ -9,9 +9,11 @@
+ // of cycles, and the sound chip's 44.1 kHz output is derived from the V53's own cycle count,
+ // so chip register writes happen at the right sample.
+ #include "hw.h"
++#include "games.h"
+ #include "romfs.h"
+ #include "l7a1045.h"
+ #include "audio_out.h"
++#include <atomic>
+ #include "audiocpu/v53a.h"
+ 
+ #include <algorithm>
+@@ -26,7 +28,8 @@
+ namespace {
+ 
+ v53::V53A g_cpu(32000000);
+-L7A1045 g_dsp;
++L7A1045 g_dsp;                      // the sound chip as the V53 sees it: registers and positions, no sound
++L7A1045 g_mix;                      // the same chip, told the same things, making the sound (maybe on another core)
+ bool g_enabled = false;
+ bool g_running = false;        // sound CPU released from reset by the main CPU (0x55AA)
+ 
+@@ -79,19 +82,53 @@ struct ProfTimer {
+     ~ProfTimer() { if (acc) *acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
+ };
+ 
+-// Generate sound chip output up to the given V53 cycle count (MAME stream->update()).
++// Everything that happens to the sound chip is carried out twice: at once on g_dsp, which only keeps track of
++// where its voices are (the V53 reads that back), and as a list of dated events on g_mix, which mixes. The two
++// need nothing from each other, so the mixing can be done by another core.
++uint64_t sample_at(uint64_t cycles) { return (uint64_t)((double)cycles * SAMPLES_PER_CYCLE); }
++enum : uint8_t { MX_READ, MX_IO, MX_DMA_W, MX_DMA_R, MX_FINISH, MX_PUSH };
++struct MixEvent { uint64_t sample; uint16_t data, mask; uint8_t kind, port; };
++constexpr uint32_t MIX_QUEUE = 8192;
++MixEvent g_mq[MIX_QUEUE];
++std::atomic<uint32_t> g_mq_in{0}, g_mq_out{0};
++SoundThreadOps g_mix_thread;
++bool g_mix_threaded = false;
++void mix_event(const MixEvent& e) {
++    switch (e.kind) {
++    case MX_IO: if (e.port & 0xe) g_mix.catch_up(g_mix.current_voice(), e.sample); g_mix.io_write(e.port, e.data, e.mask); break;
++    case MX_READ: g_mix.catch_up(g_mix.current_voice(), e.sample); g_mix.io_read(e.port); break;      // (reading writes the position into the register)
++    case MX_DMA_W: g_mix.catch_up_dma(e.sample); g_mix.dma_w16_cb(e.data); break;
++    case MX_DMA_R: g_mix.catch_up_dma(e.sample); g_mix.dma_r16_cb(); break;
++    case MX_FINISH: g_mix.finish(e.sample, g_out); break;
++    case MX_PUSH: if (!g_out.empty()) audio_out_push(g_out.data(), (int)(g_out.size() / 2)); g_out.clear(); break;
++    }
++}
++void mix_post(const MixEvent& e) {
++    if (!g_mix_threaded) { mix_event(e); return; }
++    const uint32_t in = g_mq_in.load(std::memory_order_relaxed);
++    if (in - g_mq_out.load(std::memory_order_acquire) >= MIX_QUEUE) { g_mix_thread.wake(); while (in - g_mq_out.load(std::memory_order_acquire) >= MIX_QUEUE) g_mix_thread.wait_progress(); }
++    g_mq[in % MIX_QUEUE] = e;
++    g_mq_in.store(in + 1, std::memory_order_release);
++}
+ void dsp_update_to(uint64_t cycles) {
+-    const uint64_t target = (uint64_t)((double)cycles * SAMPLES_PER_CYCLE);
++    const uint64_t target = sample_at(cycles);
+     while (g_samples_done < target) {
+-        uint64_t chunk = std::min<uint64_t>(target - g_samples_done, 256);
+-        int32_t buf[512];
+-        g_prof.gen_calls++; g_prof.samples += chunk;
+-        ProfTimer pt(g_prof.dsp_s);
+-        g_dsp.generate(buf, (int)chunk);
+-        for (uint64_t i = 0; i < chunk * 2; i++) g_out.push_back((int16_t)std::clamp(buf[i], -32768, 32767));
+-        g_samples_done += chunk;
++        const uint64_t to = std::min<uint64_t>(target, g_samples_done + L7A1045::MIX_SAMPLES);
++        mix_post({to, 0, 0, MX_FINISH, 0});
++        g_samples_done = to;
+     }
++    if (g_mix_threaded) g_mix_thread.wake();
+ }
++uint64_t dsp_time(uint64_t cycles) {
++    const uint64_t target = sample_at(cycles);
++    if (target > g_samples_done + L7A1045::MIX_SAMPLES) dsp_update_to(cycles);
++    return target;
++}
++
++// The mixer is only run when it has to be: before a register it uses changes or is read, before DMA touches its
++// memory, and once a frame. g_dsp_due is how far it would have got by running after every slice of the V53, which
++// is where DMA finds it (the samples come out the same either way; this makes far fewer, longer calls).
++uint64_t g_dsp_due = 0;
+ 
+ bool g_command_taken = false;      // the V53 has acknowledged the command interrupt (sound_inject_command)
+ uint16_t g_replay_latch[2] = {};   // what the game has in the command latch during a netplay rollback
+@@ -116,17 +153,19 @@ uint16_t sound_comms_r(uint32_t offset) {
+ 
+ void io_w16(uint16_t port, uint16_t data, uint16_t mask) {
+     if (port < 0x10) {
+-        dsp_update_to(now_cycles());
++        const uint64_t t = dsp_time(now_cycles());
++        mix_post({t, data, mask, MX_IO, (uint8_t)port});
++        if ((port & 0xe) != 0) g_dsp.follow(g_dsp.current_voice(), t);       // (port 0 only selects a voice and register)
+         if ((port & 0xe) == 0x8) { if (data & 0x100) g_keyons++; SLOG("DSP control %04X\n", data); }
+         g_dsp.io_write(port, data, mask);
+     }
+     else if (port == 0x80) SLOG("port 80 = %04X\n", data);
+     else if (port >= 0x100 && port < 0x110) sound_comms_w(port & 0xe, data);
+-    else if (port >= 0x200 && port < 0x220) m_bank[(port >> 1) & 0xf] = data & 0x1f;   // MAME sound_bank_w
++    else if (port >= 0x200 && port < 0x220) { m_bank[(port >> 1) & 0xf] = data & 0x1f; g_cpu.banks_changed(); }   // MAME sound_bank_w
+     // 0x80: unknown (MAME logs it)
+ }
+ uint16_t io_r16(uint16_t port) {
+-    if (port < 0x10) { dsp_update_to(now_cycles()); return g_dsp.io_read(port); }
++    if (port < 0x10) { const uint64_t t = dsp_time(now_cycles()); mix_post({t, 0, 0, MX_READ, (uint8_t)port}); g_dsp.follow(g_dsp.current_voice(), t); return g_dsp.io_read(port); }
+     if (port >= 0x100 && port < 0x110) return sound_comms_r(port & 0xe);
+     return 0;
+ }
+@@ -140,6 +179,7 @@ void set_running(bool on) {
+         g_run_base_time = g_cpu_cycles;
+         g_run_base_cpu = g_cpu.total_cycles();
+         g_running = true;
++        g_cpu.xlate_check();
+     } else {
+         g_cpu_cycles = now_cycles();
+         g_cpu.set_halt_line(true);
+@@ -150,21 +190,31 @@ void set_running(bool on) {
+ 
+ } // namespace
+ 
+-extern "C" void sound_init(const char* rom_dir, uint32_t ticks_per_frame, int play, const char* wav_path) {
+-    g_ticks_per_frame = ticks_per_frame;
+-    g_soundram = (uint8_t*)hw_phys_words(0x60200000);
+-    std::vector<uint8_t> rom(0x1000000);
+-    const char* sd[3] = {"002-sd01a.77", "002-sd02a.78", "002-sd03a.79"};
+-    for (int i = 0; i < 3; i++) {
+-        std::string path = std::string(rom_dir) + "/sams64/" + sd[i];
++// The samples are read before anything else: one big piece of memory while there is still room for it in one piece.
++static std::vector<uint8_t> g_samples;
++void sound_load_samples(const char* rom_dir) {
++    std::vector<uint8_t>& rom = g_samples;
++    rom.resize((size_t)game().samples_n * 0x400000);
++    for (int i = 0; i < game().samples_n; i++) {
++        std::string path = std::string(rom_dir) + "/" + game().dir + "/" + game().samples[i];
+         std::vector<uint8_t> chip;          // from disk, or from the player's zips (romfs.h)
+         if (!romfs_read(path, chip) || chip.size() < 0x400000) {
+             fprintf(stderr, "[sound] can't read %s: sound disabled\n", path.c_str());
++            rom.clear();
+             return;
+         }
+         memcpy(&rom[i * 0x400000], chip.data(), 0x400000);
+     }
+-    g_dsp.init(std::move(rom));
++}
++
++extern "C" void sound_init(const char* rom_dir, uint32_t ticks_per_frame, int play, const char* wav_path) {
++    g_ticks_per_frame = ticks_per_frame;
++    g_soundram = (uint8_t*)hw_phys_words(0x60200000);
++    if (g_samples.empty()) sound_load_samples(rom_dir);
++    if (g_samples.empty()) return;
++    g_dsp.init(std::move(g_samples));
++    g_mix.init({});
++    g_mix.share_rom(g_dsp);
+     g_dsp.drq_handler = [](bool s) { if (!s) g_cpu.dreq(3, false); };
+ 
+     auto& cb = g_cpu.cb;
+@@ -182,8 +232,8 @@ extern "C" void sound_init(const char* rom_dir, uint32_t ticks_per_frame, int pl
+     cb.dma_mem_read8 = [](uint32_t a) { return sr8(soundram_offset(a)); };
+     cb.dma_mem_read16 = [](uint32_t off) { uint32_t o = soundram_offset(off << 1); return (uint16_t)(sr8(o) | sr8(o + 1) << 8); };
+     cb.dma_mem_write16 = [](uint32_t off, uint16_t v) { uint32_t o = soundram_offset(off << 1); sw8(o, (uint8_t)v); sw8(o + 1, (uint8_t)(v >> 8)); };
+-    cb.dma_io_write16 = [](int ch, uint32_t, uint16_t v) { if (ch == 3) { g_dma_words++; g_dsp.dma_w16_cb(v); } };
+-    cb.dma_io_read16 = [](int ch, uint32_t) { return ch == 3 ? g_dsp.dma_r16_cb() : (uint16_t)0; };
++    cb.dma_io_write16 = [](int ch, uint32_t, uint16_t v) { if (ch == 3) { g_dma_words++; const uint64_t t = dsp_time(g_dsp_due); mix_post({t, v, 0, MX_DMA_W, 0}); g_dsp.follow(0, t); g_dsp.dma_w16_cb(v); } };
++    cb.dma_io_read16 = [](int ch, uint32_t) { if (ch != 3) return (uint16_t)0; const uint64_t t = dsp_time(g_dsp_due); mix_post({t, 0, 0, MX_DMA_R, 0}); g_dsp.follow(0, t); return g_dsp.dma_r16_cb(); };
+     cb.dma_hreq = [](int) { g_cpu.hack_w(1); };
+     cb.tout = [](int timer, int state) { if (timer == 2) g_cpu.set_input_line(v53::V53A::LINE_IRQ2, state != 0); };
+ 
+@@ -214,16 +264,15 @@ static uint32_t sound_freeze_frame() {
+ static bool sound_skipped() {
+     return savestate_skip_sound() || (sound_freeze_frame() && hw_frame_number() >= sound_freeze_frame());
+ }
+-extern "C" void sound_run(void) {
+-    if (!g_enabled) return;
+-    if (sound_skipped()) { g_last_tick = g_ticks; return; }
++static void sound_run_at(const uint64_t now) {
++    if (sound_skipped()) { g_last_tick = now; return; }
+     g_prof.runs++;
+-    const uint64_t now = g_ticks;
+     const uint64_t elapsed = now - g_last_tick;
+     g_last_tick = now;
+     const uint64_t num = elapsed * V53_CYCLES_PER_FRAME + g_cycle_remainder;
+-    const uint64_t cycles = num / g_ticks_per_frame;
+-    g_cycle_remainder = num % g_ticks_per_frame;
++    uint64_t cycles;                       // (the usual case fits 32 bits, where dividing is far cheaper on the 3DS)
++    if (num >> 32) { cycles = num / g_ticks_per_frame; g_cycle_remainder = num % g_ticks_per_frame; }
++    else { const uint32_t n = (uint32_t)num, q = n / g_ticks_per_frame; cycles = q; g_cycle_remainder = n - q * g_ticks_per_frame; }
+     if (!cycles) return;
+     if (g_running) {
+         // run() overshoots by up to one instruction; the core carries that into the next call.
+@@ -242,24 +291,26 @@ extern "C" void sound_run(void) {
+             }
+             g_prof.run_calls++; g_prof.cycles += step;
+             { ProfTimer pt(g_prof.cpu_s); g_cpu.run((int)step); }
+-            dsp_update_to(now_cycles());
++            g_dsp_due = now_cycles();
+         }
+     } else {
+         g_cpu_cycles += cycles;
+-        dsp_update_to(g_cpu_cycles);
++        g_dsp_due = g_cpu_cycles;
+     }
+ }
+ 
+ // Once per frame: hand the generated audio to the output.
+-extern "C" void sound_frame(void) {
+-    if (!g_enabled) return;
+-    sound_run();
++static void sound_frame_at(uint64_t now) {
++    sound_run_at(now);
++    dsp_update_to(g_dsp_due);
++    static uint32_t frames = 0;
++    if (g_running && (++frames & 7) == 0) g_cpu.xlate_check();      // every eighth frame: is the sound program still the translated one?
+     if (g_log && hw_frame_number() % 30 == 0)
+         fprintf(stderr, "[snd %u] status: V53 %04X:%04X, key-ons %llu, DMA words %llu, dsp dma %d, latches main %04X %04X sound %04X %04X\n",
+                 hw_frame_number(), g_cpu.cs(), g_cpu.ip(), (unsigned long long)g_keyons, (unsigned long long)g_dma_words,
+                 (int)g_dsp.dma_running(), main_latch[0], main_latch[1], sound_latch[0], sound_latch[1]);
+-    if (!g_out.empty()) audio_out_push(g_out.data(), (int)(g_out.size() / 2));
+-    g_out.clear();
++    mix_post({0, 0, 0, MX_PUSH, 0});
++    if (g_mix_threaded) g_mix_thread.wake();
+     if (g_prof.on && hw_frame_number() % 600 == 0) {
+         const double f = 600.0;
+         fprintf(stderr, "[sndprof] per frame: sound_run %.0f calls, cpu.run %.0f calls / %.0f clocks / %.3f ms, "
+@@ -281,14 +332,14 @@ extern "C" void sound_frame(void) {
+ // Main CPU side, 0x68000000-0x6800000F (MAME main_sound_comms_r/w) and 0x6F000000.
+ extern "C" uint32_t sound_main_read(uint32_t pa) {
+     sound_run();
++    sound_sync();
+     if (pa == 0x68000000) return (uint32_t)main_latch[0] << 16 | main_latch[1];
+     if (pa == 0x68000004) return (uint32_t)sound_latch[0] << 16 | sound_latch[1];
+     return 0;
+ }
+ 
+-extern "C" void sound_main_write(uint32_t pa, uint32_t v, uint32_t mask) {
+-    if (!g_enabled) return;
+-    sound_run();
++static void sound_write_at(uint64_t now, uint32_t pa, uint32_t v, uint32_t mask) {
++    sound_run_at(now);
+     if (savestate_skip_sound()) {
+         // A rollback is playing frames again and the board is not part of it. Online play still needs to
+         // know which commands the game sends this time round (netplay.cpp decides what to do with them).
+@@ -343,6 +394,9 @@ void sound_inject_command(uint32_t latch) {
+ 
+ extern "C" void sound_report(void) {
+     if (!g_enabled) return;
++    sound_mixer_sync();
++    fprintf(stderr, "[sound] interpreted %llu instructions, %llu translated runs, program check %llu times, changed %llu\n", (unsigned long long)g_cpu.stat_instr,
++            (unsigned long long)g_cpu.stat_xl_blocks, (unsigned long long)g_cpu.stat_xl_checks, (unsigned long long)g_cpu.stat_xl_misses);
+     fprintf(stderr, "[sound] V53 at %04X:%04X, %llu cycles, %llu samples, %llu key-ons, %llu DMA words, %llu log events%s%s\n",
+             g_cpu.cs(), g_cpu.ip(), (unsigned long long)g_cpu.total_cycles(), (unsigned long long)g_samples_done,
+             (unsigned long long)g_keyons, (unsigned long long)g_dma_words, (unsigned long long)g_cpu.log_count(),
+@@ -372,3 +426,99 @@ void sound_state(StateIO& io) {
+     io.pod(g_dma_words); io.pod(g_keyons);
+     if (!io.saving) g_out.clear();
+ }
++
++#ifdef SS64_PCHIST
++void sound_debug_state(FILE* f) {
++    fprintf(f, "cs %X ds %X es %X ss %X xa %d banks", g_cpu.cs(), g_cpu.ds0(), g_cpu.ds1(), g_cpu.ss(), g_cpu.xa());
++    for (auto b : m_bank) fprintf(f, " %X", b);
++    fprintf(f, "\n");
++}
++#endif
++
++// ---- the sound board on another processor core --------------------------------------------------------
++// The main processor only tells the sound board three things: how far time has come, a value written to a latch
++// or the reset line, and that a frame has ended. In threaded mode these go through a queue, in order and with
++// their time, and the sound thread carries out exactly the calls that would have been made here: the samples
++// and the replies are the same, only later. Whatever looks at the board (sound_main_read, the main processor
++// touching sound memory) waits until the queue is empty (sound_sync).
++extern "C" void sound_sync(void);
++namespace {
++enum : uint32_t { EV_TICK, EV_WRITE, EV_FRAME };
++struct SoundEvent { uint64_t tick; uint32_t kind, pa, v, mask; };
++constexpr uint32_t QUEUE = 4096, FRAMES_AHEAD = 3;      // the game may run at most this many frames ahead
++SoundEvent g_queue[QUEUE];
++std::atomic<uint32_t> g_q_in{0}, g_q_out{0}, g_frames_in{0}, g_frames_out{0};
++SoundThreadOps g_thread;
++bool g_threaded = false;
++
++void carry_out(const SoundEvent& e) {
++    switch (e.kind) {
++    case EV_TICK: sound_run_at(e.tick); break;
++    case EV_WRITE: sound_write_at(e.tick, e.pa, e.v, e.mask); break;
++    case EV_FRAME: sound_frame_at(e.tick); break;
++    }
++}
++void post(const SoundEvent& e) {
++    const uint32_t in = g_q_in.load(std::memory_order_relaxed);
++    while (in - g_q_out.load(std::memory_order_acquire) >= QUEUE) g_thread.wait_progress();
++    g_queue[in % QUEUE] = e;
++    g_q_in.store(in + 1, std::memory_order_release);
++}
++} // namespace
++
++void sound_thread_start(const SoundThreadOps& ops) { g_thread = ops; g_threaded = g_enabled; }
++bool sound_threaded(void) { return g_threaded; }
++void sound_mixer_start(const SoundThreadOps& ops) { g_mix_thread = ops; g_mix_threaded = g_enabled; }
++bool sound_mixer_work(void) {
++    uint32_t out = g_mq_out.load(std::memory_order_relaxed);
++    if (out == g_mq_in.load(std::memory_order_acquire)) return false;
++    while (out != g_mq_in.load(std::memory_order_acquire)) { mix_event(g_mq[out % MIX_QUEUE]); g_mq_out.store(++out, std::memory_order_release); }
++    g_mix_thread.progress();
++    return true;
++}
++// Wait until every sound made so far has been handed to the speakers (for the comparison with the PC).
++void sound_mixer_sync(void) {
++    sound_sync();
++    if (!g_mix_threaded) return;
++    g_mix_thread.wake();
++    while (g_mq_out.load(std::memory_order_acquire) != g_mq_in.load(std::memory_order_relaxed)) g_mix_thread.wait_progress();
++}
++// The sound thread calls this over and over; false: nothing to do (wait for wake).
++bool sound_thread_work(void) {
++    uint32_t out = g_q_out.load(std::memory_order_relaxed);
++    if (out == g_q_in.load(std::memory_order_acquire)) return false;
++    while (out != g_q_in.load(std::memory_order_acquire)) {
++        const SoundEvent& e = g_queue[out % QUEUE];
++        const bool frame = e.kind == EV_FRAME;
++        carry_out(e);
++        g_q_out.store(++out, std::memory_order_release);
++        if (frame) { g_frames_out.fetch_add(1, std::memory_order_release); g_thread.progress(); }
++    }
++    g_thread.progress();
++    return true;
++}
++extern "C" void sound_memory_touch(void) { sound_sync(); }
++extern "C" void sound_sync(void) {
++    if (!g_threaded || g_q_out.load(std::memory_order_acquire) == g_q_in.load(std::memory_order_relaxed)) return;
++    g_thread.wake();
++    while (g_q_out.load(std::memory_order_acquire) != g_q_in.load(std::memory_order_relaxed)) g_thread.wait_progress();
++}
++extern "C" void sound_run(void) {
++    if (!g_enabled) return;
++    if (!g_threaded) { sound_run_at(g_ticks); return; }
++    post({g_ticks, EV_TICK, 0, 0, 0});
++    if ((g_q_in.load(std::memory_order_relaxed) & 15) == 0) g_thread.wake();      // (in small batches: waking costs a system call)
++}
++extern "C" void sound_frame(void) {
++    if (!g_enabled) return;
++    if (!g_threaded) { sound_frame_at(g_ticks); return; }
++    post({g_ticks, EV_FRAME, 0, 0, 0});
++    g_thread.wake();
++    const uint32_t in = g_frames_in.fetch_add(1) + 1;
++    while (in - g_frames_out.load(std::memory_order_acquire) > FRAMES_AHEAD) g_thread.wait_progress();
++}
++extern "C" void sound_main_write(uint32_t pa, uint32_t v, uint32_t mask) {
++    if (!g_enabled) return;
++    if (!g_threaded) { sound_write_at(g_ticks, pa, v, mask); return; }
++    post({g_ticks, EV_WRITE, pa, v, mask});
++}
+diff --git a/recomp/runtime/stubs.cpp b/recomp/runtime/stubs.cpp
+index ff999c8..8b7f940 100644
+--- a/recomp/runtime/stubs.cpp
++++ b/recomp/runtime/stubs.cpp
+@@ -3,10 +3,15 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include "hw.h"
++#include "games.h"
+ 
+ struct FuncTableEntry { uint32_t vram; recomp_func_t* func; };
+ extern "C" const FuncTableEntry g_func_table[];
+ extern "C" const size_t g_func_table_size;
++#ifdef SS64_BOTH
++extern "C" const FuncTableEntry w2_func_table[];
++extern "C" const size_t w2_func_table_size;
++#endif
+ 
+ extern "C" {
+ 
+@@ -41,8 +46,11 @@ recomp_func_t* get_function(int32_t vram) {
+     // 0x9FC08000 / 0xBFC08000. It's recompiled once, at 0x9FC08000.
+     if ((v & 0xDFFFC000u) == 0x80004000u || (v & 0xDFFFC000u) == 0x9FC08000u)
+         v = 0x9FC08000u | (v & 0x3FFFu);
+-    const FuncTableEntry* end = g_func_table + g_func_table_size;
+-    const FuncTableEntry* it = std::lower_bound(g_func_table, end, v,
++    const FuncTableEntry *table = g_func_table, *end = g_func_table + g_func_table_size;
++#ifdef SS64_BOTH
++    if (g_game) { table = w2_func_table; end = table + w2_func_table_size; }
++#endif
++    const FuncTableEntry* it = std::lower_bound(table, end, v,
+         [](const FuncTableEntry& e, uint32_t x) { return e.vram < x; });
+     if (it != end && it->vram == v) return it->func;
+     if ((v & 0x1FFFFFFFu) == 0x1FC00000u) {        // the BIOS start: a power-on reset (leaving the operator menu)
+diff --git a/recomp/runtime/trace.h b/recomp/runtime/trace.h
+index 0eaa8ff..39d41a4 100644
+--- a/recomp/runtime/trace.h
++++ b/recomp/runtime/trace.h
+@@ -4,9 +4,17 @@
+ #pragma once
+ #include "hw.h"
+ 
+-#define TRACE_ENTRY() hw_on_function_entry(rdram, ctx, __func__);
++#define TRACE_ENTRY() TICK_SITE hw_on_function_entry(rdram, ctx, __func__);
+ #define TRACE_RETURN()
+ 
+ // Added after every branch label by tools/fix_generated.py, so loops without calls still
+ // advance time and can take interrupts.
+-#define HW_LABEL_TICK() hw_on_label(rdram, ctx);
++#define HW_LABEL_TICK() TICK_SITE hw_on_label(rdram, ctx);
++
++#ifdef TICKHIST      // (where the program's time goes: a count for every label)
++#include <cstdio>
++struct TickSite { const char* f; int l; unsigned long long n; TickSite* next; static inline TickSite* head = nullptr; TickSite(const char* a, int b) : f(a), l(b), n(0), next(head) { head = this; } };
++#define TICK_SITE { static TickSite site(__func__, __LINE__); site.n++; }
++#else
++#define TICK_SITE
++#endif
+diff --git a/recomp/runtime/video.cpp b/recomp/runtime/video.cpp
+index b69f20b..b1f6e43 100644
+--- a/recomp/runtime/video.cpp
++++ b/recomp/runtime/video.cpp
+@@ -10,6 +10,7 @@
+ #include "video.h"
+ #include "romfs.h"
+ #include "hw.h"
++#include "games.h"
+ #include "frontend/frontend.h"
+ #include "frontend/hd_hook.h"
+ #include "video_layers.h"
+@@ -33,6 +34,7 @@ VideoConfig g_video_cfg;
+ 
+ // 3D colour buffer (512x512, MAME format llll appp pppp pppp), filled by video3d.cpp.
+ extern bool video3d_arena(void);
++extern uint32_t g_video3d_blocks;
+ void video_set_wide_factor(float k);     // hd3d.cpp
+ float video_wide_factor(void);           // hd3d.cpp: how many times wider than 4:3 the picture is shown
+ extern uint16_t g_color_buffer_3d[512 * 512];
+@@ -1469,22 +1471,15 @@ bool video_build_sprite_picture(const SpritePiece* pieces, int count, const uint
+ }
+ 
+ extern "C" void video_init(const char* rom_dir) {
+-    std::string d = std::string(rom_dir) + "/sams64/";
+-    g_scrtile.assign(0x2000000, 0);
+-    load_interleaved(g_scrtile, d + "002-sc01a.41", 0x0000000, 2);
+-    load_interleaved(g_scrtile, d + "002-sc02a.42", 0x0000001, 2);
+-    load_interleaved(g_scrtile, d + "002-sc05a.45", 0x0800000, 2);
+-    load_interleaved(g_scrtile, d + "002-sc06a.46", 0x0800001, 2);
+-    load_interleaved(g_scrtile, d + "002-sc03a.43", 0x1000000, 2);
+-    load_interleaved(g_scrtile, d + "002-sc04a.44", 0x1000001, 2);
+-    load_interleaved(g_scrtile, d + "002-sc07a.47", 0x1800000, 2);
+-    load_interleaved(g_scrtile, d + "002-sc08a.48", 0x1800001, 2);
++    const GameRoms& G = game();
++    std::string d = std::string(rom_dir) + "/" + G.dir + "/";
++    g_scrtile.assign((size_t)G.tile_chip * 8, 0);
++    static const int order[4] = {0, 4, 2, 6};              // (chips 1 2, 5 6, 3 4, 7 8)
++    for (int p = 0; p < 4; p++) for (int k = 0; k < 2; k++) load_interleaved(g_scrtile, d + G.tiles[order[p] + k], (size_t)p * G.tile_chip * 2 + k, 2);
+     hng64_reorder(g_scrtile);
+ 
+-    g_sprtile.assign(0x2000000, 0);
+-    const char* sp[8] = {"002-sp01a.53", "002-sp02a.54", "002-sp03a.55", "002-sp04a.56",
+-                         "002-sp05a.57", "002-sp06a.58", "002-sp07a.59", "002-sp08a.60"};
+-    for (int i = 0; i < 8; i++) load_interleaved(g_sprtile, d + sp[i], (i < 4 ? 0 : 0x1000000) + (i & 3), 4);
++    g_sprtile.assign((size_t)G.sprite_chip[0] * 8, 0);
++    for (int i = 0; i < 8; i++) load_interleaved(g_sprtile, d + G.sprites[i], (i < 4 ? 0 : (size_t)G.sprite_chip[0] * 4) + (i & 3), 4);
+ 
+     auto mk = [](const std::vector<u8>& r, const Layout& l, u32 gran, u32 colors) {
+         return Gfx{r.data(), &l, (u32)((uint64_t)r.size() * 8 / l.charinc), gran, colors};
+@@ -1538,7 +1533,26 @@ void dump_sprites() {
+ 
+ // Diagnostics (env SAMS64_LOGVID): print the video/transition registers whenever they change,
+ // to see what the game asks the hardware for on a given screen.
++// Port only: SS64_STAT2D prints what the 2D layers use, one line per second of refreshes.
++void stat2d() {
++    static const bool on = getenv("SS64_STAT2D") != nullptr;
++    if (!on) return;
++    static u32 lastf = 0; const u32 f = hw_frame_number();
++    { static u32 lb; if (getenv("SS64_STAT2D")[0]=='2') { size_t n; video3d_live_tri_count(&n); fprintf(stderr, "[clr] %u %d %u %zu\n", f, (int)((m_tcram[0x50/4]>>16)&1), g_video3d_blocks - lb, n); lb = g_video3d_blocks; return; } }
++    if (f % 20 > 3) return;
++    fprintf(stderr, "[2d] %u clr%d fb%02X scr%08X vis %d-%d,%d-%d tc14=%08X spr0=%08X vr0=%08X spr%zu", f, (int)((m_tcram[0x50/4]>>16)&1), fbcontrol(0), hw_phys_words(0x30000008)[0], g_visarea.min_x, g_visarea.max_x, g_visarea.min_y, g_visarea.max_y, m_tcram[0x14/4], m_spriteregs[0], m_videoregs[0], g_sprite_jobs.size());
++    int chk = 0, mos = 0, zoom = 0, tiles = 0, off = 0; u32 groups = 0;
++    for (const SpriteJob& j : g_sprite_jobs) { const int w = (int)(((int64_t)(j.chainx + 1) * 0x100000) / j.dx);
++        if (j.xpos + w <= 0 || j.xpos >= 512 || j.ystart + j.height <= 0 || j.ystart >= 448) { off++; continue; }
++        chk += j.checkerboard; mos += j.mosaic != 0; zoom += j.dx != 0x10000 || j.dy != 0x10000; tiles += (j.chainx + 1) * (j.chainy + 1); groups |= 1u << (j.group >> 12 | (j.blend ? 8 : 0)); }
++    fprintf(stderr, " off%d chk%d mos%d zoom%d tiles%d groups%04X", off, chk, mos, zoom, tiles, groups);
++    for (int t = 0; t < 4; t++) if ((get_tileregs(t) >> 6) & 1) { const u32* v = &m_videoram[(0x40000 + (get_scrollbase(t) << 4)) / 4];
++        fprintf(stderr, " | T%d %04X b%d %08X %08X %08X %08X", t, get_tileregs(t), get_blend_mode(t), v[0], v[1], v[2], v[3]); }
++    fprintf(stderr, "\n");
++}
++
+ void log_video_state() {
++    stat2d();
+     static bool on = getenv("SAMS64_LOGVID") != nullptr;
+     if (!on) return;
+     static u32 last[0x18 + 0x0e] = {};
+@@ -1750,7 +1764,7 @@ extern "C" void video_frame(void) {
+     if ((m_tcram[0x50 / 4] >> 16) & 1) video3d_clear();
+ 
+     const uint32_t frame = hw_frame_number();
+-    bool dump = g_video_cfg.dump_dir && ((g_video_cfg.dump_every && frame % g_video_cfg.dump_every == 0) ||
++    bool dump = g_video_cfg.dump_dir && ((g_video_cfg.dump_every && frame % g_video_cfg.dump_every <= 2) ||
+         std::find(g_video_cfg.dump_frames.begin(), g_video_cfg.dump_frames.end(), frame) != g_video_cfg.dump_frames.end());
+     if (dump) {
+         char name[64];
+diff --git a/recomp/runtime/video3d.cpp b/recomp/runtime/video3d.cpp
+index d79482f..474955e 100644
+--- a/recomp/runtime/video3d.cpp
++++ b/recomp/runtime/video3d.cpp
+@@ -7,6 +7,19 @@
+ // MAME renders each display list as soon as it's uploaded (dl_upload_w); so do we.
+ #include <map>
+ #include "hw.h"
++#include "games.h"
++#include <string>
++#ifdef SS64_GPU3D
++#include "packed.h"
++extern std::string g_pack_dir;
++static Packed g_tex_pack;
++static bool g_tex_packed = false;
++#ifdef SS64_3DS
++extern "C" void* linearAlloc(size_t size);
++static uint8_t* g_tex_plain = nullptr;      // (ordinary memory is short)
++#endif
++const uint8_t* video3d_texels(uint32_t offset);
++#endif
+ #include "romfs.h"
+ #include "video.h"
+ #include "hd3d.h"
+@@ -19,6 +32,9 @@
+ #include <cstring>
+ #include <string>
+ #include <vector>
++#ifdef SS64_GPU3D
++#include "gpu3d.h"
++#endif
+ 
+ extern uint16_t g_color_buffer_3d[512 * 512];
+ 
+@@ -78,7 +94,8 @@ float g_view_offx = 0.0f, g_view_offy = 0.0f;
+ std::vector<HdTri> g_hd_tris;
+ 
+ u8 texture_wrapsize(int i) {   // MAME m_texture_wrapsize_table, bytes at 0x30000010
+-    u32 w = hw_phys_words(0x30000010 + (i & ~3))[0];
++    static const uint32_t* const regs = hw_phys_words(0x30000010);
++    u32 w = regs[i >> 2];
+     return (u8)(w >> (24 - 8 * (i & 3)));
+ }
+ 
+@@ -159,7 +176,20 @@ int frustum_clip(const ClipVert* v, int n, ClipVert* out, int axis, int sign) {
+     return cv;
+ }
+ 
++extern bool g_soft3d;
+ int frustum_clip_all(ClipVert* v, int n) {
++    // nothing to cut when every corner is inside every plane (most polygons)
++    bool inside = true;
++    for (int i = 0; i < n && inside; i++) {
++        const float w = v[i].w;
++        inside = w >= 0.000001f && v[i].x <= w && -v[i].x <= w && v[i].y <= w && -v[i].y <= w && v[i].z <= w && -v[i].z <= w;
++    }
++    if (inside) return n;
++    for (int axis = 0; axis < 3; axis++) {      // everything outside one plane: nothing left
++        int hi = 0, lo = 0;
++        for (int i = 0; i < n; i++) { const float c = (&v[i].x)[axis]; hi += c > v[i].w; lo += -c > v[i].w; }
++        if (hi == n || lo == n) return 0;
++    }
+     n = frustum_clip_w(v, n, v);
+     for (int axis = 0; axis < 3; axis++)
+         for (int sign = 0; sign < 2; sign++) n = frustum_clip(v, n, v, axis, sign);
+@@ -294,7 +324,11 @@ void render_triangle(const RVert& _v1, const RVert& _v2, const RVert& _v3, const
+ // Widescreen: a floor with a crack between its pieces just outside the 4:3 picture (kCrackedFloors) is also
+ // drawn again, each piece made bigger about its middle in its own plane, its texture mirrored past its own
+ // span, into a separate picture with its distance. The composite (hd3d.cpp) shows it over the crack.
++#ifdef SS64_NOPICTURE
++static float g_ext_scale = 1.0f;       // (no widened stage on the 3DS)
++#else
+ static float g_ext_scale = getenv("SAMS64_EXTEND") ? (float)atof(getenv("SAMS64_EXTEND")) : 4.0f;
++#endif
+ // Floors with a crack between their pieces just outside the 4:3 picture, seen in the widened sides as a black
+ // triangle growing towards the front corner (models: their display lists in ROM).
+ static const uint32_t kCrackedFloors[][2] = {
+@@ -573,9 +607,31 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+     size[2] = threeDPointer[9]; size[3] = threeDPointer[10];
+     for (auto& a : address) a |= (megaOffset << 16);
+ 
++    // the same for every polygon of the block (this used to be worked out again for each one)
++    setIdentity(m_modelViewMatrix);
++    if ((m_dl_upload >> 10) & 1) matmul4(m_modelViewMatrix, m_modelViewMatrix, m_cameraMatrix);
++    matmul4(m_modelViewMatrix, m_modelViewMatrix, objectMatrix);
++    u16 wrap[32];
++    for (int i = 0; i < 32; i++) wrap[i] = 1 << texture_wrapsize(i);
++    normalize(m_lightVector);
++#ifdef SS64_GPU3D
++    {   // the graphics chip does the rest (port/gpu3d.cpp)
++        GModelRef r{};
++        r.verts = m_vertsrom.data(); r.nverts = m_vertsrom.size();  r.offset = threeDOffset;
++        r.flags = packet[1]; r.palstate = m_paletteState3d; r.scrollx = m_texturescrollx; r.scrolly = m_texturescrolly;
++        r.scale[0] = m_modelscalez; r.scale[1] = m_modelscaley; r.scale[2] = m_modelscalex;
++        for (int i = 0; i < 32; i++) r.wrap[i] = texture_wrapsize(i);
++        r.object = objectMatrix; r.modelview = m_modelViewMatrix; r.projection = m_projectionMatrix; r.light = m_lightVector;
++        r.strength = m_lightStrength; r.offx = g_view_offx; r.offy = g_view_offy;
++        r.view[0] = g_view_left; r.view[1] = g_view_right; r.view[2] = g_view_top; r.view[3] = g_view_bottom;
++        gpu3d_model(r);
++        return;
++    }
++#endif
++
+     struct DumpRow { int count; u16 w[12]; u32 pal; u16 ci; float light; };
+     std::map<uint64_t, DumpRow> dumprows;
+-    polygon lastPoly;
++    struct { polyVert vert[3]; float faceNormal[4]{}; } lastPoly;    // all that a strip takes from the polygon before it
+     for (int k = 0; k < 4; k++) {
+         if ((uint64_t)address[k] * 3 >= m_vertsrom.size()) { g_bad_geometry++; continue; }
+         const u16* chunkOffset = &m_vertsrom[(size_t)address[k] * 3];
+@@ -589,8 +645,8 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+             currentPoly.tex4bpp = (chunkOffset[1] & 0x1000) ? 1 : 0;
+             currentPoly.texPageSmall = chunkOffset[2];
+             currentPoly.texIndex = chunkOffset[1] & 0x000f;
+-            currentPoly.tex_mask_x = 1 << texture_wrapsize(currentPoly.texIndex * 2 + 0);
+-            currentPoly.tex_mask_y = 1 << texture_wrapsize(currentPoly.texIndex * 2 + 1);
++            currentPoly.tex_mask_x = wrap[currentPoly.texIndex * 2 + 0];
++            currentPoly.tex_mask_y = wrap[currentPoly.texIndex * 2 + 1];
+             currentPoly.flatShade = !(chunkOffset[1] & 0x8000);
+             currentPoly.blend = false;
+             currentPoly.palOffset = 0;
+@@ -654,11 +710,9 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+             currentPoly.lit = (packet[1] & 0x0008) != 0;
+             currentPoly.model = threeDOffset;
+             currentPoly.hdn = 0;
+-            lastPoly = currentPoly;
+-
+-            setIdentity(m_modelViewMatrix);
+-            if ((m_dl_upload >> 10) & 1) matmul4(m_modelViewMatrix, m_modelViewMatrix, m_cameraMatrix);
+-            matmul4(m_modelViewMatrix, m_modelViewMatrix, objectMatrix);
++            lastPoly.vert[0] = currentPoly.vert[0];
++            lastPoly.vert[2] = currentPoly.vert[2];
++            for (int c = 0; c < 4; c++) lastPoly.faceNormal[c] = currentPoly.faceNormal[c];
+             {
+                 float n[4];
+                 vecmatmul4(n, objectMatrix, currentPoly.faceNormal);
+@@ -671,7 +725,6 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+                     float transformedNormal[4];
+                     vecmatmul4(transformedNormal, objectMatrix, currentPoly.vert[v].normal);
+                     normalize(transformedNormal);
+-                    normalize(m_lightVector);
+                     float intensity = vecDotProduct(transformedNormal, m_lightVector) * -1.0f;
+                     intensity = (intensity <= 0.0f) ? 0.0f : intensity;
+                     intensity *= m_lightStrength * 128.0f;
+@@ -691,6 +744,7 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+             vecmatmul4(cullRay, m_modelViewMatrix, currentPoly.vert[0].worldCoords);
+             if (cullRay[2] > 0.0f) currentPoly.visible = false;
+ 
++            bool continue_after_polygon = false;
+             if (currentPoly.visible) {
+                 ClipVert clipVerts[10];
+                 for (int m = 0; m < currentPoly.n; m++) {
+@@ -713,7 +767,8 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+                                              (hv[m].z / w + 1.0f) * 0.5f, w, hv[m].p[0], hv[m].p[1], hv[m].p[2]};
+                     }
+                 }
+-                const int num_vertices = frustum_clip_all(clipVerts, currentPoly.n);
++                if (!g_soft3d) continue_after_polygon = true;      // the rest is only for the old (software) picture
++                const int num_vertices = continue_after_polygon ? 0 : frustum_clip_all(clipVerts, currentPoly.n);
+                 currentPoly.n = num_vertices;
+                 for (int m = 0; m < num_vertices; m++) {
+                     polyVert& pv = currentPoly.vert[m];
+@@ -753,12 +808,17 @@ void recoverPolygonBlock(const u16* packet, int& numPolys) {
+     }
+ }
+ 
++} // namespace
++uint32_t g_video3d_blocks = 0;    // polygon packets since the picture was last cleared
++bool g_video3d_skip = false;      // set on game steps that draw no picture (3DS: 15 pictures for 30 steps)
++namespace {
+ bool command3d(const u16* packet) {
+     int numPolys = 0;
+     // A replay (a rollback re-running frames nobody will see) doesn't draw: the polygon packets are
+     // skipped. The packets that set state (camera, lights, flags, projection) are still followed, so the
+     // next frame that is drawn starts from the right state. Nothing here is ever read by the game.
+-    if (packet[0] >= 0x0100 && packet[0] <= 0x0102 && savestate_skip_video()) return true;
++    if (packet[0] >= 0x0100 && packet[0] <= 0x0102) g_video3d_blocks++;
++    if (packet[0] >= 0x0100 && packet[0] <= 0x0102 && (savestate_skip_video() || g_video3d_skip)) return true;
+     if (dump3d()) {
+         fprintf(stderr, "[3d] frame %u upload %08X packet:", hw_frame_number(), m_dl_upload);
+         for (int i = 0; i < 16; i++) fprintf(stderr, " %04X", packet[i]);
+@@ -792,25 +852,44 @@ bool command3d(const u16* packet) {
+ } // namespace
+ 
+ extern "C" void video3d_init(const char* rom_dir) {
+-    std::string d = std::string(rom_dir) + "/sams64/";
++    std::string d = std::string(rom_dir) + "/" + game().dir + "/";
+     auto read = [](const std::string& path) {
+         std::vector<u8> v;                  // from disk, or from the player's zips (romfs.h)
+         if (!romfs_read(path, v) || v.size() < 0x400000) hw_fatal("can't read %s", path.c_str());
+         v.resize(0x400000);
+         return v;
+     };
+-    m_texturerom.resize(0x1000000);
+-    const char* tx[4] = {"002-tx01a.1", "002-tx02a.2", "002-tx03a.3", "002-tx04a.4"};
+-    for (int i = 0; i < 4; i++) { auto v = read(d + tx[i]); memcpy(&m_texturerom[i * 0x400000], v.data(), v.size()); }
++#if !defined(SS64_NOPICTURE) || defined(SS64_GPU3D)
++#ifdef SS64_GPU3D
++    const std::string keep = g_pack_dir.empty() ? "" : g_pack_dir + "/textures2.bin";
++    if ((g_tex_packed = g_game != 0)) {
++        constexpr uint32_t N = 0x1000000 / Packed::BLOCK;
++        g_tex_pack.ordinary = true;
++        g_tex_pack.begin(N, 256);
++        if (!g_tex_pack.load(keep.c_str())) {
++            g_tex_pack.begin(N, 256); g_tex_pack.reserve(6);
++            for (int i = 0; i < 4; i++) { auto v = read(d + game().textures[i]); for (uint32_t b = 0; b < N / 4; b++) g_tex_pack.add(i * (N / 4) + b, &v[b * Packed::BLOCK]); }
++            g_tex_pack.save(keep.empty() ? nullptr : keep.c_str());
++        }
++    } else
++#endif
++    {
++#ifdef SS64_3DS
++    if (!(g_tex_plain = (uint8_t*)linearAlloc(0x1000000))) hw_fatal("no memory for the textures");
++#else
++    m_texturerom.resize(0x1000000); uint8_t* const g_tex_plain = m_texturerom.data();
++#endif
++    for (int i = 0; i < 4; i++) { auto v = read(d + game().textures[i]); memcpy(g_tex_plain + i * 0x400000, v.data(), v.size()); }
++    }
++#endif
+ 
+     // ROM_REGION16_LE + ROM_GROUPWORD | ROM_SKIP(4): one 16-bit word from each chip in turn.
+     // Two banks of three chips (vt01-03 at 0, vt04-06 at 0xc00000).
+-    const char* vt[6] = {"002-vt01a.17", "002-vt02a.18", "002-vt03a.19", "002-vt04a.20", "002-vt05a.21", "002-vt06a.22"};
+-    m_vertsrom.assign(0x1800000 / 2, 0);
++    m_vertsrom.assign((g_game ? 0xc00000 + 0x1c0000 * 3 : 0x1800000) / 2, 0);      // (Warriors Rage: the last chips end with 2.25 MB of nothing each)
+     for (int c = 0; c < 6; c++) {
+-        auto v = read(d + vt[c]);
++        auto v = read(d + game().verts[c]);
+         const size_t bank = (size_t)(c / 3) * (0x0c00000 / 2);
+-        for (size_t w = 0; w < v.size() / 2; w++) m_vertsrom[bank + w * 3 + c % 3] = (u16)(v[w * 2] | v[w * 2 + 1] << 8);
++        for (size_t w = 0; w < v.size() / 2 && bank + w * 3 + c % 3 < m_vertsrom.size(); w++) m_vertsrom[bank + w * 3 + c % 3] = (u16)(v[w * 2] | v[w * 2 + 1] << 8);
+     }
+ 
+     // MAME machine_start: texture wrap table defaults to 8 (256 texels).
+@@ -851,7 +930,7 @@ extern "C" void video3d_dl_upload(uint32_t data) {
+ 
+ // MAME clear3d (called at vblank when tcram 0x50 bit 16 is set).
+ extern "C" void video3d_clear(void) {
+-    for (int i = 0; i < 512 * 512; i++) { g_depth_buffer_3d[i] = 100.0f; g_color_buffer_3d[i] = 0; }
++    if (g_soft3d) for (int i = 0; i < 512 * 512; i++) { g_depth_buffer_3d[i] = 100.0f; g_color_buffer_3d[i] = 0; }
+     m_paletteState3d = 0;
+     setIdentity(m_projectionMatrix); setIdentity(m_modelViewMatrix); setIdentity(m_cameraMatrix);
+     g_view_left = 0; g_view_right = 512; g_view_top = 0; g_view_bottom = 512;
+@@ -873,3 +952,16 @@ const HdTri* video3d_hd_tris(size_t* count) { *count = g_hd_frame.size(); return
+ const uint8_t* video3d_texture_rom(size_t* size) { *size = m_texturerom.size(); return m_texturerom.data(); }
+ 
+ extern "C" uint64_t video3d_bad_geometry(void) { return g_bad_geometry; }
++
++#ifdef SS64_GPU3D
++std::string g_pack_dir;
++// texels from a place in the 16 MB of textures; good up to the end of its 4 KB, until some other places have been asked for
++const uint8_t* video3d_texels(uint32_t offset) {
++#ifdef SS64_3DS
++    if (!g_tex_packed) return g_tex_plain + offset;
++#else
++    if (!g_tex_packed) return m_texturerom.data() + offset;
++#endif
++    return g_tex_pack.block(offset / Packed::BLOCK) + offset % Packed::BLOCK;
++}
++#endif

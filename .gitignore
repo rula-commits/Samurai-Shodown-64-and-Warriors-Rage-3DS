@@ -1,0 +1,15 @@
+# Your ROMs, and everything made from them, stay on your own computer.
+roms/
+build/
+game/
+third_party/
+sysroot/
+*.zip
+*.cia
+*.3dsx
+*.elf
+*.bin
+*.inc
+*.sav
+log.txt
+__pycache__/

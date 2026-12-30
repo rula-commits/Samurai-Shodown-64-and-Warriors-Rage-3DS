@@ -1,0 +1,116 @@
+# Turns Sixty-Four Samurai's move list (MIT; command data from samuraispirits-command.qrac.jp) into ready-made
+# 39-column text for the 3DS bottom screen.  usage: make_movelist.py <movelist.ini> <names_en.txt> <out.h>
+import re, sys
+ini, names, out = sys.argv[1:4]
+WIDTH = 39
+DIRS = dict(zip('123456789', 'db d df b n f ub u uf'.split()))
+ARROWS = {'→': 'f ', '←': 'b ', '↑': 'u ', '↓': 'd ', '↘': 'df ', '↗': 'uf ', '↙': 'db ', '↖': 'ub '}
+ICONS = {'air': 'air', 'gc': '[gc]', 'ub': '[unblockable]', 'close': 'close', 'ex': '[ex]'}
+JP_COND = {'対戦のキャラ選択時に': 'at versus character select', 'で決定し、剣質選択時に': 'confirm, then at style pick',
+           'レバー': 'stick', '崖つかまり時レバガチャ': 'mash stick on ledge'}
+JP_TEXT = {'で決定する（1回対戦後にカーソルを合わせていたキャラに変化）': ' confirm (after one match you become the character the cursor was on)'}
+COLOUR = {'A': '\x1b[31;1m', 'B': '\x1b[33;1m', 'C': '\x1b[32;1m', 'D': '\x1b[34;1m', 'S': '\x1b[37;1m'}
+RESET = '\x1b[0m'
+
+def plain(t):
+    for a, w in ARROWS.items(): t = t.replace(a, w)
+    return re.sub(r'\s+', ' ', t).strip()
+
+def inputs(t):
+    for a, b in JP_TEXT.items(): t = t.replace(a, b)
+    t = re.sub(r'\{([^{}|]*)\|[^{}]*\}', r'{\1}', t)
+    t = re.sub(r'&(\w+);', lambda m: ICONS.get(m[1], m[1]), t)
+    parts = re.split(r'(\{[^{}]*\})', t)
+    res = []
+    for p in parts:
+        if p.startswith('{'):
+            c = p[1:-1]
+            res.append('(' + JP_COND.get(c, c) + ')')
+        else:
+            res.append(re.sub(r'[1-9]+', lambda m: ' '.join(DIRS[c] for c in m[0]) + ' ', p))
+    s = plain(''.join(res))
+    return re.sub(r' *\+ *', '+', s)
+
+def colour(t):   # colour lone button letters
+    return re.sub(r'(?<![A-Za-z])[ABCDS]+(?![a-z])', lambda m: ''.join(COLOUR[c] + c for c in m[0]) + RESET, t)
+
+def wrap(t, width):
+    words, lines, cur = t.split(' '), [], ''
+    for w in words:
+        if cur and len(cur) + 1 + len(w) > width: lines.append(cur); cur = w
+        else: cur = (cur + ' ' + w) if cur else w
+    if cur: lines.append(cur)
+    return lines or ['']
+
+# translations are keyed by the Japanese name, from the two lists made while translating
+jp_dir = sys.argv[4]
+table = {}
+for jpf, enf in (('jp.txt', names), ('jp_extra.txt', names.replace('.txt', '2.txt'))):
+    a = open(f'{jp_dir}/{jpf}', encoding='utf-8').read().split('\n')[:-1]
+    b = [x for l in open(enf, encoding='utf-8') for x in l.rstrip('\n').split('|')]
+    assert len(a) == len(b), (jpf, len(a), len(b))
+    table.update(zip(a, b))
+sections, names_of = {}, {}
+sec = None
+for line in open(ini, encoding='utf-8-sig'):
+    line = line.strip()
+    if not line or line.startswith(';'): continue
+    if line.startswith('['):
+        sec = line.strip('[]'); sections[sec] = []; continue
+    key, _, val = line.partition('=')
+    key, val = key.strip(), val.strip()
+    if key == 'en': names_of[sec] = val
+    elif key == 'kind': sections[sec].append(('head', val.upper() + ' MOVES'))
+    elif key == 'group': sections[sec].append(('head', val.split('|')[0].strip().upper()))
+    elif key in ('move', 'normal', 'command', 'special', 'super'):
+        v = re.sub(r'\{([^{}|]*)\|[^{}]*\}', r'{\1}', val)
+        f = [x.strip() for x in v.split('|')]
+        name, ja, inp = (f + ['', '', ''])[:3]
+        mine = False
+        depth = 0
+        m = re.match(r'^(>+)\s*', name or ja)
+        if m: depth = len(m[1])
+        name = re.sub(r'^>+\s*', '', name)
+        if not name:
+            name, mine = table[ja], True
+            m2 = re.match(r'^(>+)\s*', name)
+            if m2: depth = max(depth, len(m2[1])); name = name[m2.end():]
+        sections[sec].append(('move', depth, plain(name), mine, inputs(inp)))
+
+def render(sec):
+    lines = []
+    for e in sections[sec]:
+        if e[0] == 'head':
+            lines.append('\x1b[36;1m-- ' + e[1][:WIDTH - 3] + RESET); continue
+        _, depth, name, mine, inp = e
+        pad = ' ' * min(depth, 4)
+        star = '*' if mine else ''
+        label = pad + ('>' if depth else '') + name + star
+        plainname = {'A': 'Light slash', 'B': 'Medium slash', 'AB': 'Strong slash', 'C': 'Kick', 'D': 'Move', 'CD': 'Combination starter'}.get(name.replace('+', '')) if name == inp and not depth else None
+        if plainname: name = plainname; label = name + star
+        if name == inp:                       # normal moves: the name is the input
+            lines.append(colour(label)); continue
+        if len(label) + 2 + len(inp) <= WIDTH:
+            lines.append(label + ' ' * (WIDTH - len(label) - len(inp)) + colour(inp))
+        else:
+            lines += [l for l in wrap(label, WIDTH)]
+            lines += [' ' * (WIDTH - len(l)) + colour(l) for l in wrap(inp, WIDTH - 2)]
+    return lines
+
+def esc(s):
+    return ''.join('\\x1b""' if c == '\x1b' else '\\"' if c == '"' else '\\\\' if c == '\\' else c for c in s)
+
+with open(out, 'w', encoding='ascii', errors='replace') as h:
+    h.write('// generated by scripts/make_movelist.py\n')
+    ids = []
+    common = render('common') if 'common' in sections else []
+    for sec in sections:
+        if not sec.startswith('character '): continue
+        i = int(sec.split()[1], 16)
+        lines = render(sec) + ['', '\x1b[35;1m== Actions everyone has ==' + RESET] + common
+        h.write(f'static const char* const k_moves_{i:02X}[] = {{\n' + ''.join(f'"{esc(l)}",\n' for l in lines) + '};\n')
+        ids.append((i, names_of.get(sec, sec), len(lines)))
+    h.write('struct MoveSection { int id; const char* name; const char* const* lines; int count; };\n')
+    h.write('static const MoveSection k_move_sections[] = {\n' + ''.join(
+        f'{{0x{i:02X}, "{esc(n)}", k_moves_{i:02X}, {c}}},\n' for i, n, c in ids) + '};\n')
+print(len(ids), 'sections,', len(table), 'translated names')

@@ -1,0 +1,362 @@
+# English for the Warriors Rage move list (data/movelist_sams64_2.ini). kind, tab, Japanese, tab, English
+name	踏み込み縦斬り	Stepping Vertical Slash
+name	怒涛断	Raging Billows Break
+name	降りる	Get Off
+name	空中軸移動	Sidestep in the Air
+name	鷹掴まり攻撃	Attack from the Hawk
+name	シクルゥに乗る	Ride Shikuru
+name	乗り攻撃	Attack from the Wolf
+name	メル シキテ	Meru Shikite
+name	カント シキテ	Kanto Shikite
+name	イメル シキテ	Imeru Shikite
+name	イルスカ エムシ ネワ シキテ	Iruska Emushi Newa Shikite
+name	蹴り足博徒殺し	Gambler-Killing Kick
+name	燕返し	Swallow Swipe
+name	天霜の構え	Heavenly Frost Stance
+name	天つ風	Heavenly Wind
+name	霜風	Frost Wind
+name	朧刀	Hazy Blade
+name	ミドルアッパースラッシュ	Middle Upper Slash
+name	ミドルローリングスラスト	Middle Rolling Thrust
+name	スラッシュエルボー	Slash Elbow
+name	トルネードキック	Tornado Kick
+name	ライジングニー	Rising Knee
+name	衝	Impact
+name	崩	Collapse
+name	虚	Void
+name	廻	Turning
+name	双	Twin
+name	幽	Phantom
+name	猿舞	Monkey Dance
+name	静音	Silence
+name	爆韻	Exploding Rhyme
+name	罰 or 雷 or 碎に派生可能	Can lead to Punish, Thunder, or Shatter
+name	蝕	Eclipse
+name	律	Law
+name	（技名不明）	(No known name)
+name	焔裁き	Flame Parry
+name	飛炎拳	Flying Flame Fist
+name	狂炎牙	Mad Flame Fang
+name	踏み潰し	Stomp
+name	怒火撃	Raging Fire Strike
+name	地龍炎	Earth Dragon Flame
+name	肘打炎迅掌	Elbow Flame Palm
+name	肘打	Elbow Strike
+name	紅蓮拳	Crimson Lotus Fist
+name	焔突き	Blaze Thrust
+name	破吼山	Mountain-Breaking Roar
+name	炎熱獄	Scorching Hell
+name	六道烈火「祓」	Six Paths Blaze: Purge
+name	六道烈火「爆」	Six Paths Blaze: Burst
+name	六道烈火「滅」	Six Paths Blaze: Ruin
+name	六道烈火「地獄道」	Six Paths Blaze: Hell
+name	六道烈火「畜生道」	Six Paths Blaze: Animal
+name	六道烈火「修羅道」	Six Paths Blaze: Asura
+name	六道烈火「人道」	Six Paths Blaze: Human
+name	六道烈火「天道」	Six Paths Blaze: Heaven
+name	絶焼騎馬式 噴虎	Horse Stance: Tiger Eruption
+name	炎皇転身	Flame Emperor Change
+name	炎皇技のみ使用可能（下記）	Only the fire arts below can be used
+name	流火-火丸	Falling Fire: Fire Pill
+name	流火-火箭-飛火	Falling Fire: Fire Arrow: Flying Fire
+name	火箭-飛火	Fire Arrow: Flying Fire
+name	焼脚	Burning Leg
+name	火象	Fire Elephant
+name	然身	Burning Body
+name	元平	Original Peace
+name	禁罰	Forbidden Punishment
+name	玄沙	Dark Sand
+name	鉄鏘-鉄騎	Iron Clang: Iron Rider
+name	幽玄	Deep Mystery
+name	累劫	Endless Ages
+name	女青	Green Maiden
+name	火丸-北玄	Fire Pill: Dark North
+name	河伯	River Lord
+name	鉄車-焼脚	Iron Wheel: Burning Leg
+name	鉄馬-天一	Iron Horse: Heaven One
+name	鉄馬-藍天-平天	Iron Horse: Blue Sky: Flat Sky
+name	鉄牛-鉄驢-飛火	Iron Ox: Iron Donkey: Flying Fire
+name	鉄牛-鉄馬	Iron Ox: Iron Horse
+name	天一	Heaven One
+name	藍天-平天	Blue Sky: Flat Sky
+name	皇天	Emperor Sky
+name	虚天	Empty Sky
+name	九天	Nine Heavens
+name	元正-刑正-飛火	First Law: Just Law: Flying Fire
+name	太真-焼脚	Great Truth: Burning Leg
+name	鉄錐	Iron Awl
+name	鉄牀	Iron Bed
+name	鉄杖	Iron Staff
+name	東方風雷	East: Wind and Thunder
+name	南方火翳	South: Fire Shade
+name	西方金剛	West: Diamond
+name	北方溟冷	North: Dark Cold
+name	避け	Dodge
+name	平天	Flat Sky
+name	天一北	Heaven One: North
+name	三十六天	Thirty-Six Heavens
+name	上段避け構え	High-Dodging Stance
+name	下段避け構え	Low-Dodging Stance
+name	ステップ	Step
+name	バックステップ	Back Step
+name	清沼	Clear Marsh
+name	律令	Decree
+name	冰池-無上	Ice Pond: Supreme
+name	冰池-虚無	Ice Pond: Nothingness
+name	黄天	Yellow Sky
+name	火庭	Fire Garden
+name	毒刃	Poison Blade
+name	風刀-平天	Wind Blade: Flat Sky
+name	寒夜	Cold Night
+name	九幽	Nine Depths
+name	玄陰	Dark Yin
+name	天玄	Heavenly Mystery
+name	呻	Groan
+name	月刺	Moon Stab
+name	逆月刃	Reverse Moon Blade
+name	月嶺脚	Moon Ridge Kick
+name	流月刃	Flowing Moon Blade
+name	月沈脚	Sinking Moon Kick
+name	旋月刃	Spinning Moon Blade
+name	月下旋月刃	Moonlit Spinning Blade
+name	月砕脚	Moon Crusher Kick
+name	夢月刃・裏	Dream Moon Blade: Back
+name	夢月刃・表	Dream Moon Blade: Front
+name	弧鎌	Arc Sickle
+name	襲突	Assault Thrust
+name	空翔	Soaring Sky
+name	祓鎌	Purging Sickle
+name	影薙	Shadow Mow
+name	影祓	Shadow Purge
+name	螺旋	Spiral
+name	撃衝	Striking Impact
+name	背向け	Turn Your Back
+name	水月	Water Moon
+name	翔月	Soaring Moon
+name	蓮華水舞「青蓮華」	Lotus Water Dance: Blue Lotus
+name	蓮華水舞「紅蓮華」	Lotus Water Dance: Red Lotus
+name	蓮華水舞「白蓮華」	Lotus Water Dance: White Lotus
+name	円月	Full Moon
+name	破月	Broken Moon
+name	水皇転身	Water Emperor Change
+name	水皇技のみ使用可能（下記）	Only the water arts below can be used
+name	水波	Water Wave
+name	双水波	Twin Water Wave
+name	水波陣	Water Wave Formation
+name	蒼龍波	Blue Dragon Wave
+name	蒼龍連皇陣 生・幼・青・中・老・死	Blue Dragon Chain: Birth to Death
+name	龍断波	Dragon-Cutting Wave
+name	水皇波	Water Emperor Wave
+name	水皇双波	Water Emperor Twin Wave
+name	水皇連波陣 雫・霞・霖	Water Emperor Chain: Drop, Mist, Rain
+name	龍薙	Dragon Mow
+name	蒼龍断・爪	Blue Dragon Cut: Claw
+name	蒼龍断・牙	Blue Dragon Cut: Fang
+name	蒼龍断・顎	Blue Dragon Cut: Jaw
+name	蒼龍断・哮	Blue Dragon Cut: Roar
+name	龍掌波	Dragon Palm Wave
+name	波龍	Wave Dragon
+name	双波龍	Twin Wave Dragon
+name	汀龍	Shore Dragon
+name	瀧龍	Rapids Dragon
+name	蒼龍舞・漣	Blue Dragon Dance: Ripple
+name	蒼龍舞・汐	Blue Dragon Dance: Tide
+name	蒼龍舞・洪	Blue Dragon Dance: Flood
+name	蒼龍舞・瀧	Blue Dragon Dance: Rapids
+name	蒼龍舞・浚	Blue Dragon Dance: Dredge
+name	蒼龍舞・漱	Blue Dragon Dance: Rinse
+name	涅龍	Dark Water Dragon
+name	水天龍	Water Sky Dragon
+name	水天連龍	Water Sky Dragon Chain
+name	廻龍波	Whirling Dragon Wave
+name	双廻龍波	Twin Whirling Dragon Wave
+name	昇龍波	Rising Dragon Wave
+name	滅龍波	Dragon-Ruin Wave
+name	降水波	Falling Water Wave
+name	流水波	Flowing Water Wave
+name	水影波	Water Shadow Wave
+name	皇闇波	Emperor Dark Wave
+name	降影波	Falling Shadow Wave
+name	闇天波	Dark Sky Wave
+name	空水波	Sky Water Wave
+name	翔皇波	Soaring Emperor Wave
+name	地祓波	Earth Purge Wave
+name	天昇蓮華	Ascending Lotus
+name	鉄肘落し	Iron Elbow Drop
+name	圧破（アッパー）	Crusher (Upper)
+name	鉛蹴り	Lead Kick
+name	頭進突	Ramming Headbutt
+name	打ち下ろし手甲（パンチ）	Gauntlet Smash (Punch)
+name	象躍	Elephant Leap
+name	顔砕旋風打	Face-Smashing Whirlwind
+name	腕打遠心投	Centrifugal Arm Throw
+name	四肢破壊固め	Four-Limb Breaker Hold
+name	粉砕大落下	Crushing Great Fall
+name	大折檻	Great Punishment
+name	頚椎粉砕	Neck Crusher
+name	原爆固め	Atomic Suplex
+name	天地大洛	Fall of Heaven and Earth
+name	カラクリ圧破（アッパー）	Karakuri Crusher (Upper)
+name	カラクリ追い討ち兵頭（ヘッド）	Karakuri Pursuit Head
+name	カラクリ繰流繰流鬼苦（クルクルキック）	Karakuri Spinning Kick
+name	カラクリ弐位鬼苦（ニーキック）	Karakuri Knee Kick
+name	カラクリ顔面兵頭（ヘッド）	Karakuri Face Head
+name	カラクリ駄々児腕々（ダダッコワンワン）	Karakuri Tantrum Punches
+name	カラクリ崇歯直拳（スーパーストレート）	Karakuri Super Straight
+name	カラクリ崇歯圧破（スーパーアッパー）	Karakuri Super Upper
+name	カラクリ壱番起動 鉄砕丸	Karakuri No. 1: Iron Crusher Ball
+name	カラクリ弐番起動 蛇威炉（ジャイロ）	Karakuri No. 2: Gyro
+name	カラクリ四番起動 歯止刀（シシトウ）	Karakuri No. 4: Lion Blade
+name	カラクリ伍番起動 怒裏流（ドリル）	Karakuri No. 5: Drill
+name	カラクリ九番起動 常沌埒手（トコトンラッシュ）	Karakuri No. 9: Endless Rush
+name	追加攻撃	Extra Hit
+name	カラクリ拾七番起動 熱々罵穴（アツアツバーナー）	Karakuri No. 17: Hot Burner
+name	カラクリ四拾参番起動 魔神丸（マシンガン）	Karakuri No. 43: Machine Gun
+name	第十八の斬り	18th Slash
+name	第四十一の斬り	41st Slash
+name	第一の斬り	1st Slash
+name	第ニの斬り	2nd Slash
+name	第百十の斬り	110th Slash
+name	第三の斬り	3rd Slash
+name	第四の斬り	4th Slash
+name	第五の斬り	5th Slash
+name	第八の斬り	8th Slash
+name	天咆輪	Heavenly Roar Ring
+name	顎	Jaw
+name	影践	Shadow Step
+name	空華「阿」	Sky Flower: A
+name	空華「吽」	Sky Flower: Un
+name	ユガル ナークーン	Yugaru Narkun
+name	尼羅鳥鉢（華）（ニーロートゥパラ）	Nirotpala
+name	ニカルナースーリヤ	Nikaru Narsuriya
+name	龍（ナーガ）	Naga
+name	ティークシナーカインチ	Tikshna Kainchi
+name	句文羅（華）（クムダ）	Kumuda
+name	蘇摩（ソーマ）	Soma
+name	波曇摩（華）（パドマ）	Padma
+name	芬陀利華（プンダリーカ）	Pundarika
+name	ナヤーユ ワーユ	Nayayu Vayu
+name	優針摩（華）（ウトパラ）	Utpala
+name	転法輪（ダルマーチャクラープラヴァルタナ）	Dharmachakra-pravartana
+name	刹那（クシャナ）	Kshana
+name	無常（アニトヤ）	Anitya
+name	無憂華（アショーカ）	Ashoka
+name	慈悲（カルナー）	Karuna
+name	択滅（プラティサンクヒヤーニローダ）	Pratisankhya-nirodha
+name	無明（アビドヤー）	Avidya
+name	波羅夷（パーラジカ）	Parajika
+name	蒼空神（ヴァルナ）	Varuna
+name	頗梨（スパティカ）	Sphatika
+name	摩尼（マニ）	Mani
+name	閼伽（アルグヤ）	Arghya
+name	色咒（ルーパ）	Rupa
+name	色蘊（ルーパ＝スカンダ）	Rupa-skandha
+name	跳蹴	Jump Kick
+name	空円蹴	Air Round Kick
+name	速下段	Quick Low Hit
+name	中段避け AT 氷柱斬り	Low Dodge: Icicle Slash
+name	双掌破	Twin Palm Break
+name	座位背身短脚	Seated Short Kick
+name	立位背身短脚	Standing Short Kick
+name	天舞脚	Sky Dance Kick
+name	北風蹴	North Wind Kick
+name	滑地蹴	Ground Slide Kick
+name	張弓突	Drawn Bow Thrust
+name	裂地斬	Ground Splitter
+name	飛翔頭襲	Soaring Headbutt
+name	背振斬	Back Slash
+name	飛び越し（前）	Leap Over (Forward)
+name	飛び越し（後）	Leap Over (Back)
+name	ルプㇱ クアレ	Rupush Kuare
+name	エタイェ シノッ	Etaye Shinot
+name	セトゥル ヤイト ゥパレ	Seturu Yaitupare
+name	中段避け AT 屈伸打頭	Low Dodge: Bending Headbutt
+name	「いけてなーい！」	"Not cool!" (taunt)
+name	くるっと！後転強力撃	Back Roll: Strong Hit
+name	くるっと！後転跳躍襲	Back Roll: Leaping Attack
+name	爆槍砕	Exploding Spear Crush
+name	封字の法「噴」	Sealing Art: Eruption
+name	封字の法「封印」	Sealing Art: Seal
+name	封字の法「乱」	Sealing Art: Disorder
+name	封字の法「因果」	Sealing Art: Karma
+name	空天槍	Sky Spear
+name	封字の法 禁じ手「火炎爆」	Forbidden Sealing Art: Fire Blast
+note	攻撃型 ｜ 弾き型（上・中・投・G不能） ｜ 下段弾き型	Attack, deflect (high, mid, throw, unblockable), or low deflect.
+note	ボタン継続押しで威力と距離増加	Hold the button for more power and reach.
+note	上段ガード崩し投げ Can't be escaped.	Breaks a high guard and throws. Can't be escaped.
+note	A:上 B:中 C:下 AB:上 キャンセル発動可	A hits high, B mid, C low, AB high. Works from a cancel.
+note	秘奥義以外のパピイ技を1回強化（約1.5倍）	Makes your next puppy move about 1.5 times stronger (not the super).
+note	強化 時間で体力減少 体力枯渇で解除	Powered up, but your health drains. Ends when it runs out.
+note	飛びげり	Flying kick.
+note	中段アッパー HLKのタメ中に入力	Mid uppercut. Enter it while the kick charges.
+note	A feint. HLKのタメ中に入力	A feint. Enter it while the kick charges.
+note	使用後に強化解除	The power-up ends after use.
+note	Throw escape: C （怒版AB）.	Throw escape: C (rage version: AB).
+note	首 Throw escape: B.	Neck. Throw escape: B.
+note	つり天井固め Throw escape: A.	Ceiling hold. Throw escape: A.
+note	腕 Throw escape: C.	Arm. Throw escape: C.
+note	腕を極める Throw escape: C.	Arm lock. Throw escape: C.
+note	踏みつけ Throw escape: A.	Stomp. Throw escape: A.
+note	背後から関節 Throw escape: B.	Joint lock from behind. Throw escape: B.
+note	のど元切り Throw escape: B.	Throat cut. Throw escape: B.
+note	投げ飛ばし Throw escape: C.	Throw. Throw escape: C.
+note	首 Throw escape: A.	Neck. Throw escape: A.
+note	腕 Throw escape: B.	Arm. Throw escape: B.
+note	飛びつき腕を極める Throw escape: C.	Jumping arm lock. Throw escape: C.
+note	飛びつき首をへし折る Throw escape: C.	Jumping neck breaker. Throw escape: C.
+note	首 Throw escape: C.	Neck. Throw escape: C.
+note	追加攻撃	Extra hit.
+note	災炎全消費 災炎数で巨大化	Uses all stored flames. More flames make it bigger.
+note	ヒット時に災炎全消費	Uses all stored flames when it hits.
+note	災炎全消費 災炎数で巨大化・時間増加	Uses all stored flames. More flames make it bigger and longer.
+note	3つまでストック可能	You can store up to three.
+note	怒版はガード不能	The rage version cannot be blocked.
+note	地獄道ヒット時に自動発動	Comes out by itself when Hell hits.
+note	モードチェンジ 発動時の炎はガード不能	Changes mode. The starting flame cannot be blocked.
+note	背向け	You turn your back.
+note	左前方向に移動	Moves forward and to the left.
+note	右前方向に移動	Moves forward and to the right.
+note	発動時の炎はガード不能	The starting flame cannot be blocked.
+note	中段フック3連	Three mid hooks.
+note	下段フック3連	Three low hooks.
+note	中段ボディプレス3連	Three mid body presses.
+note	ガード不能の爆発	An explosion that cannot be blocked.
+note	ガード不能のフック・フック・アッパー	Hook, hook, uppercut. Cannot be blocked.
+note	中段の高速吹っ飛び	Fast mid hit that sends them flying.
+note	中段の突進連撃	Mid charging rush.
+note	ガード不能の爆発 Automatic.	An explosion that cannot be blocked. Automatic.
+note	ガード不能の空中降下（追尾）	Homing dive that cannot be blocked.
+note	中段暴走 Automatic.	Mid rampage. Automatic.
+note	ガード不能の空中降下（追尾） Automatic.	Homing dive that cannot be blocked. Automatic.
+note	上段（軸移動）	High, with a sidestep.
+note	召喚全消費 召喚数で数増加	Uses all summons. More summons add more hits.
+note	召喚全消費 召喚数で巨大化・時間増加	Uses all summons. More summons make it bigger and longer.
+note	モードチェンジ BDは中段・キャンセル発動不可	Changes mode. The BD version hits mid and cannot start from a cancel.
+note	Throw escape: C. 成立時は解除	Throw escape: C. If it lands, the mode ends.
+note	レバーで発射角度変更（斜め上・水平・斜め下）	Up, level, or down on the stick aims it.
+note	上段（怒時は下段）	High (low with rage).
+note	G不能・キャンセル発動可能	Cannot be blocked. Works from a cancel.
+note	Throw escape: B. 相手は起き上がり行動可能	Throw escape: B. The opponent can act as they get up.
+note	Can't be escaped. 相手は起き上がり行動可能	Can't be escaped. The opponent can act as they get up.
+note	相手の肩に乗った状態	You sit on the opponent's shoulders.
+note	Counters every attack. 受けるダメージの半分を返す	Counters every attack and returns half the damage.
+note	Throw escape: C. レバー操作逆転 or ボタン配置変更	Throw escape: C. Reverses the opponent's stick or mixes up their buttons.
+note	Throw escape: AB. レバー操作逆転 or ボタン配置変更 相手の体力が徐々に減る	Throw escape: AB. Reverses the stick or mixes up the buttons, and slowly drains health.
+note	浮遊モードに変化 被ダメ・時間経過・レバー着陸方向で解除	Floating mode. Ends when hit, after a time, or when you steer down.
+note	ヒット時に体力回復	Gives back health when it hits.
+note	↘+Dはキャンセルから発動不可	The ↘+D version cannot start from a cancel.
+note	↙+Dはキャンセルから発動不可	The ↙+D version cannot start from a cancel.
+note	ボタン継続押しで持ち続ける	Hold the button to keep hold.
+note	強化解除	Ends the power-up.
+note	浮遊モードに変化 10秒経過で解除	Floating mode. Ends after 10 seconds.
+note	Throw escape: C. 必殺技とジャンプを10秒封印	Throw escape: C. Locks special moves and jumps for 10 seconds.
+note	Throw escape: C. レバー操作の上下左右を10秒逆転	Throw escape: C. Reverses the opponent's stick for 10 seconds.
+input	ステップ（前）中に 9	{During a forward step} 9
+input	（ or {rage} 623+AB ）	or {rage} 623+AB
+input	（ or 怒り爆発）	or {Rage explosion}
+input	（ or BD ）（空中も可）	or BD {also in the air}
+input	つかみ（ 6+C ）中に	{During a grab}
+input	怒時	{rage}
+input	（ or 3+D ）	or 3+D
+input	（ or 1+D ）	or 1+D
+input	5+ （ A or B or C or D )	5+A or B or C or D
