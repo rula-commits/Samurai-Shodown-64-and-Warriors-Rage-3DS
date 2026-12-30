@@ -15,7 +15,7 @@ INC="-isystem $C/include -isystem $R/third_party/citro3d/include -I$R/port -I$R/
   echo "func_table $GEN/gen_runtime/func_table.cpp -O2"
   for f in hw sound io_board kernel stubs input romfs; do echo "rt_$f $RT/$f.cpp -O2"; done
   echo "rt_l7a1045 $RT/l7a1045.cpp -O2"; echo "rt_video3d $RT/video3d.cpp -O3"
-  for f in stubs_common stubs_video_host stubs_novideo main_3ds audio_3ds gpu3d_3ds gpu2d art2d packed moves_screen menu_screen; do echo "port_$f $R/port/$f.cpp -O2"; done
+  for f in stubs_common stubs_video_host stubs_novideo main_3ds audio_3ds gpu3d_3ds gpu2d art2d packed practice drills practice_screen moves_screen menu_screen; do echo "port_$f $R/port/$f.cpp -O2"; done
   echo "port_gpu3d $R/port/gpu3d.cpp -O2"
   for f in $RT/audiocpu/*.cpp $RT/iomcu/*.cpp; do echo "rt_$(basename $f .cpp) $f -O2"; done
 ) > $B/units.txt

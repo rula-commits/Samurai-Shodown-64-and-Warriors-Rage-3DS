@@ -67,8 +67,12 @@ KEYS = [tuple(int(v, 0) for v in k.split(':')) for k in os.environ.get('EMU_KEYS
 def scan():
     scans[0] += 1; scans[1] = scans[2]
     for k in KEYS:
-        if k[0] == scans[0]: scans[2] = k[1]
-def touch(): p32(rd(0), int(os.environ.get('EMU_TOUCH', '0'), 0))
+        if k[0] == scans[0]:
+            scans[2] = k[1]
+            if len(k) > 3: TOUCH[0] = k[2] | k[3] << 16            # (scan:keys:x:y)
+    if scans[0] in BOTTOM_AT: open('%s.%d' % (os.environ['EMU_BOTTOM'], scans[0]), 'wb').write(bytes(uc.mem_read(0x1F500000, 153600)))
+TOUCH = [int(os.environ.get('EMU_TOUCH', '0'), 0)]; BOTTOM_AT = [int(v) for v in os.environ.get('EMU_BOTTOM_AT', '').split(',') if v]
+def touch(): p32(rd(0), TOUCH[0])
 STUBS = {'srvInit': ret(0), 'srvExit': ret(0), 'aptInit': ret(0), 'aptExit': ret(), 'hidInit': ret(0), 'hidExit': ret(),
          'srvGetServiceHandle': get_service, 'gfxInitDefault': ret(), 'gfxExit': ret(), 'consoleInit': ret(0),
          'consoleSelect': ret(0), 'gfxFlushBuffers': ret(), 'gfxSwapBuffers': ret(), 'osSetSpeedupEnable': ret(),

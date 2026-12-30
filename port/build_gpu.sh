@@ -10,7 +10,7 @@ INC="-I$R/port/stubinc -I$RT -I$GEN/gen_runtime -I$GEN/generated -D_fseeki64=fse
   [ "$BOTH" ] && echo "w2_func_table $R/build/t2/recomp/generated/func_table.cpp -O1"; echo "rt_games $RT/games.cpp -O2"; [ "$BOTH" ] && echo "port_kernel2 $R/port/kernel2.cpp -O2"; true
   echo "func_table $GEN/gen_runtime/func_table.cpp -O1"
   for f in hw sound l7a1045 io_board kernel stubs video3d input romfs; do echo "rt_$f $RT/$f.cpp -O2"; done
-  for f in stubs_common stubs_video_host stubs_novideo main_host gpu3d gpu3d_soft gpu2d art2d packed; do echo "port_$f $R/port/$f.cpp -O2"; done
+  for f in stubs_common stubs_video_host stubs_novideo main_host gpu3d gpu3d_soft gpu2d art2d packed practice drills moves_screen practice_screen; do echo "port_$f $R/port/$f.cpp -O2"; done
   for f in $RT/audiocpu/*.cpp $RT/iomcu/*.cpp; do echo "rt_$(basename $f .cpp) $f -O2"; done
 ) > $R/build/gpu/units.txt
 cat $R/build/gpu/units.txt | xargs -P 2 -n 3 sh -c 'o='"$O"'/$0.o; case $0 in gen_*|func_table) h='$R/game/recomp/runtime/hw_mem.h';; *) h='"$HDR"';; esac; [ $o -nt $1 -a $o -nt $h ] || g++ -x c++ -std=c++20 $2 -w '"$INC"' -I$(dirname $1) -c $1 -o $o'

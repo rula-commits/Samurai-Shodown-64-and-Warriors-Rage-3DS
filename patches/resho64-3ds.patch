@@ -837,7 +837,7 @@ index 49748c8..c2444c4 100644
  #ifdef __cplusplus
  // Proxy objects so that the generated "MEM_W(off, reg) = value;" statements and
 diff --git a/recomp/runtime/input.cpp b/recomp/runtime/input.cpp
-index 566415b..fc0e689 100644
+index 566415b..a146b12 100644
 --- a/recomp/runtime/input.cpp
 +++ b/recomp/runtime/input.cpp
 @@ -51,6 +51,7 @@ bool script_held(const char* name) {
@@ -848,6 +848,22 @@ index 566415b..fc0e689 100644
  void input_set_script(const char* script) {
      g_use_script = true;
      std::string s = script;
+@@ -105,6 +106,7 @@ uint16_t input_read_local(void) {
+     return bits;
+ }
+ 
++void practice_input(bool p[2][10]);
+ void input_sample_frame(void) {
+     bool p[2][NUM_BTN] = {};
+     bool service = false, test = false;
+@@ -136,6 +138,7 @@ void input_sample_frame(void) {
+         fe_read_host(hp, &hs, &ht);          // host controls are ignored, but the menu's Test-button pulse isn't
+         test |= ht;
+     }
++    practice_input(p);               // practice mode puts itself between the player and the game (port/practice.cpp)
+     // Opposite directions can't both be pressed on a real stick.
+     for (auto& pl : p) {
+         if (pl[UP] && pl[DOWN]) pl[UP] = pl[DOWN] = false;
 diff --git a/recomp/runtime/io_board.cpp b/recomp/runtime/io_board.cpp
 index 1c93810..fb4883e 100644
 --- a/recomp/runtime/io_board.cpp

@@ -9,12 +9,13 @@ none can be requested here. The `.cia` you build contains the translated games, 
 ## What works
 
 - *Samurai Shodown 64* runs at full speed in fights on a New 3DS XL, with up to 30 pictures per second. It drops to 15 for a
-  moment when a scene is heavy. *Warriors Rage* has only been checked on a PC so far.
+  moment when a scene is heavy. *Warriors Rage* has been played on the same console too.
 - The 3D slider gives the 2D art depth: far scenery behind the screen, life bars and text a little in front.
 - The arcade's 3D and 2D, drawn by the 3DS graphics chip.
 - Sound, on processor cores of its own.
 - English or Japanese text, high scores and arcade settings saved on the SD card.
 - The move list of your current fighter on the bottom screen, with button icons. Tap a move to see its follow-ups and notes.
+- Practice: every special move, super move, and combination of your fighter, one at a time, against an idle opponent.
 - An options menu (SELECT, or MENU on the touch screen): buttons, difficulty, rounds, free play, blood, and more.
 
 An old 3DS or 2DS is far too slow. One player only.
@@ -56,7 +57,18 @@ sudo apt install git build-essential cmake python3 python3-pil gcc-arm-none-eabi
 
 In the move list, tap a section or a move with a triangle to open or close it. Drag to scroll. L and R jump between sections.
 
-"Change game" in the menu goes back to the picker.
+"Change game, play or practice" in the menu goes back to the picker.
+
+## Practice
+
+Pick a game, then "Practice". Choose your fighter, then the opponent, who only stands there. The clock stands still and health
+refills. The bottom screen shows one move, and its inputs light up as you enter them. Enter it once and the next move comes up.
+
+- Next, Back (or R and L): another move. List: tap any move to practice it. Show me: the program does the move once.
+- Moves that need the rage gauge get it filled.
+- "Correct!" means the command was entered in order and in time. It does not mean that the move hit.
+- Left out: moves that need the opponent to attack, crouch, turn around, or lie down.
+- "Change fighter" in the menu starts practice again.
 
 ## How it works
 
@@ -68,6 +80,8 @@ In the move list, tap a section or a move with a triangle to open or close it. D
   They run on the console, clock for clock like the originals.
 - **3D:** `port/gpu3d*.cpp` turns each model into triangles once, then only sends where things are.
 - **2D:** `port/gpu2d.cpp` keeps the pieces on screen in two shared textures. `port/art2d.cpp` packs 64 MB of art into about 23 MB.
+- **Practice:** `port/practice.cpp` starts a two-player fight and holds player 2 still. `port/drills.cpp` builds the moves from the
+  list and checks what you press. The addresses come from Sixty-Four Samurai's notes.
 - **Checks:** a file named `test.txt` in `3ds/ss64` starts a fixed test fight (put a `2` in it for Warriors Rage). It compares memory and every sound sample with
   the PC version. `emu/` runs the real console program on a PC, with a stand-in for the graphics chip.
 

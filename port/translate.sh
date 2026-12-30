@@ -20,3 +20,4 @@ python3 $R/port/patch_int128.py gen_runtime/recomp.h
 python3 $R/port/patch_idle.py generated/funcs_0.c
 ls generated | wc -l; cat generated/funcs_*.c | wc -lc
 python3 $R/port/patch_div.py generated/funcs_*.c
+python3 $R/port/patch_practice.py generated func_800E3618 800E3620

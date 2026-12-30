@@ -67,9 +67,9 @@ int use(int step) {                                                     // the c
     } else if (s_at == M_LANG) g_set.japanese ^= 1;
     else if (s_at == M_SPEED) g_set.speed ^= 1;
     else if (step) return MENU_STAY;
-    else if (s_at == M_COIN) return MENU_COIN;
+    else if (s_at == M_COIN) { if (!g_menu_practice) return MENU_COIN; if (s_sure) return MENU_FIGHTER; s_sure = true; }
     else if (s_at == M_RESUME) return MENU_CLOSE;
-    else if (s_at == M_SWITCH) { if (!g_can_switch) return MENU_STAY; if (s_sure) return MENU_SWITCH; s_sure = true; }
+    else if (s_at == M_SWITCH) { if (s_sure) return MENU_SWITCH; s_sure = true; }
     else if (s_at == M_QUIT) { if (s_sure) return MENU_QUIT; s_sure = true; }
     return MENU_STAY;
 }
@@ -120,9 +120,10 @@ void menu_draw(void) {
         } else switch (i) {
             case M_LANG: name = "Language (next start)"; snprintf(v, sizeof v, "%s", g_set.japanese ? "Japanese" : "English"); break;
             case M_SPEED: name = "Show speed"; snprintf(v, sizeof v, "%s", g_set.speed ? "On" : "Off"); break;
-            case M_COIN: name = "Insert a coin"; if (s_game.get(GOPT_FREE_PLAY) == 1) { ink = 0x8a8a98; snprintf(v, sizeof v, "free play is on"); vink = 0x8a8a98; } break;
+            case M_COIN: if (g_menu_practice) { name = s_sure && i == s_at ? "Change fighter? Press again" : "Change fighter"; if (s_sure && i == s_at) ink = 0xffd23a; break; }
+                name = "Insert a coin"; if (s_game.get(GOPT_FREE_PLAY) == 1) { ink = 0x8a8a98; snprintf(v, sizeof v, "free play is on"); vink = 0x8a8a98; } break;
             case M_RESUME: name = "Back to the game"; break;
-            case M_SWITCH: name = s_sure && i == s_at ? "Change game? Press again" : "Change game"; if (s_sure && i == s_at) ink = 0xffd23a; if (!g_can_switch) { ink = 0x8a8a98; snprintf(v, sizeof v, "only one here"); vink = ink; } break;
+            case M_SWITCH: name = s_sure && i == s_at ? "Start again? Press again" : g_can_switch ? "Change game, play or practice" : "Play or practice"; if (s_sure && i == s_at) ink = 0xffd23a; break;
             case M_QUIT: name = s_sure && i == s_at ? "Quit? Press again" : "Quit"; if (s_sure && i == s_at) ink = 0xffd23a; break;
         }
         int x = 10;
@@ -136,30 +137,33 @@ void menu_draw(void) {
 }
 
 // ---- the game picker ------------------------------------------------------------------------------------------------
-bool g_can_switch = false;
-static int s_pick;
-static const struct { const char *name, *more; uint32_t back, line; } k_games2[2] = {
+bool g_can_switch = false, g_menu_practice = false;
+static int s_pick, s_pick_page;
+static const struct { const char *name, *more; uint32_t back, line; } k_games2[4] = {
     {"Samurai Shodown 64", "The first game, from 1997", 0x3a1008, 0xff7a28},
     {"Warriors Rage", "The second game, from 1998", 0x101c40, 0x5ab4ff},
+    {"Play", "The arcade game", 0x3a1008, 0xff7a28},
+    {"Practice", "Moves one by one, against an idle opponent", 0x103018, 0x3ce678},
 };
 constexpr int PICK_Y = 34, PICK_H = 86;
-void pick_start(int game) { s_pick = game; }
+void pick_start(int page, int which) { s_pick_page = page; s_pick = which; }
 int pick_step(uint32_t down, int x, int y, bool* changed) {
     *changed = down || x >= 0;
     if (x >= 0 && y >= PICK_Y && y < PICK_Y + 2 * PICK_H) return s_pick = (y - PICK_Y) / PICK_H;
+    if (s_pick_page && g_can_switch && ((down & B) || (x >= 0 && y >= 216))) return -2;
     if (down & (UP_ | DN)) s_pick ^= 1;
     if (down & (A | STA)) return s_pick;
     return -1;
 }
 void pick_draw(void) {
     ui_clear();
-    ui_text(0, 10, 6, "Pick a game", 0xffffff); ui_rule(26); ui_rule(214);
+    ui_text(0, 10, 6, s_pick_page ? "Play or practice?" : "Pick a game", 0xffffff); ui_rule(26); ui_rule(214);
     for (int i = 0; i < 2; i++) {
-        const int y = PICK_Y + i * PICK_H; const bool on = i == s_pick;
-        ui_box(8, y, 312, y + PICK_H - 8, on ? k_games2[i].line : 0x34343c);
-        ui_box(10, y + 2, 310, y + PICK_H - 10, on ? k_games2[i].back : 0x141418);
-        ui_text(0, 26, y + 20, k_games2[i].name, on ? 0xffffff : 0xb4b4c0);
-        ui_text(1, 26, y + 42, k_games2[i].more, on ? 0xd8d8e0 : 0x8a8a98);
+        const int y = PICK_Y + i * PICK_H; const bool on = i == s_pick; const auto& g = k_games2[s_pick_page * 2 + i];
+        ui_box(8, y, 312, y + PICK_H - 8, on ? g.line : 0x34343c);
+        ui_box(10, y + 2, 310, y + PICK_H - 10, on ? g.back : 0x141418);
+        ui_text(0, 26, y + 20, g.name, on ? 0xffffff : 0xb4b4c0);
+        ui_text(1, 26, y + 42, g.more, on ? 0xd8d8e0 : 0x8a8a98);
     }
-    ui_text(1, 8, 220, "Tap one, or use the pad and A.", 0x9a9aa8);
+    ui_text(1, 8, 220, s_pick_page && g_can_switch ? "Tap one, or use the pad and A.   B: back" : "Tap one, or use the pad and A.", 0x9a9aa8);
 }

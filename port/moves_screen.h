@@ -10,7 +10,16 @@ void moves_section(int step);                      // to the next (+1) or previo
 void moves_draw(const char* status);               // paints g_moves_px
 void moves_status(const char* status);             // only the words at the bottom left
 extern const char* g_moves_key[4];                 // the 3DS button for each arcade button A-D
-// the same brushes, for the menu
+// practice: an entry of a fighter's list (move 0: a heading), and which one a tap on its name picks (-1: none)
+struct MovesEntry { bool move; int depth; const char *name, *in, *note; };
+bool moves_entry(int id, int i, MovesEntry* e);
+const char* moves_name(int id);
+int moves_pick(int x, int y);
+extern const char* g_moves_corner;                 // instead of "1P" at the top right
+extern const char* g_moves_hint;                   // instead of "tap: open ..." at the bottom left
+// the same brushes, for the menu and practice
+int ui_inputs(const char* in, int x, int y, int right, bool paint, const uint64_t* lit);   // a command; lit: 128 bits, done so far. Returns its lines
+int ui_words(const char* s, int x, int y, int right, bool paint);
 void ui_clear(void);
 void ui_box(int x0, int y0, int x1, int y1, uint32_t rgb);
 int ui_text(int font, int x, int y, const char* s, uint32_t rgb);      // font 0 big, 1 small; returns where it ends

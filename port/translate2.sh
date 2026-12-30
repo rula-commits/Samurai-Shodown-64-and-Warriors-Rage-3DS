@@ -41,4 +41,5 @@ sed -i 's/\bfunc_\([0-9A-F]\{8\}\)/w2_\1/g' generated/*.c generated/*.h gen_runt
 sed -i 's/\bg_func_table/w2_func_table/g' gen_runtime/func_table.cpp
 sed -i 's/#include "kernel.h"/#include "kernel2.h"/' generated/*.c gen_runtime/func_table.cpp; mv gen_runtime/func_table.cpp generated/
 python3 $R/port/patch_idle2.py generated
+python3 $R/port/patch_practice.py generated w2_80175514 801755FC
 ls generated | wc -l

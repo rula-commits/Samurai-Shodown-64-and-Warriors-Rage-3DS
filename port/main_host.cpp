@@ -9,6 +9,37 @@
 #include "input.h"
 #include "funcs.h"
 #include "games.h"
+#ifdef SS64_GPU3D
+#include "practice.h"
+#include "drills.h"
+#include "moves_screen.h"
+#include <vector>
+#include "practice_screen.h"
+#include <cstring>
+// SS64_DRILLS=first-last[:way]: the program does these moves one after the other and says whether the check saw them and what hit
+static struct { int at, last, way, wait, t0, hits0, hp_low, id; bool seen, on; } s_dt;
+static std::vector<PastInput> s_dt_in; static size_t s_dt_at;
+static void drill_test_input(bool me[10]) {
+    int st, b; practice_read(&st, &b);
+    auto say = [&] { printf("[drill] %d %s: %s, %d hits, frames %d-%u\n", s_dt.at, g_drills[s_dt.at].name, s_dt.seen ? "seen" : "NOT SEEN", g_practice_hits - s_dt.hits0, s_dt.t0, hw_frame_number()); for (auto& p : g_drills[s_dt.at].parts) printf("     %s\n", p.in); };
+    for (int i = 0; i < 10; i++) me[i] = false;
+    if (!s_dt.on) { static int calm; if (++calm < 260) return; s_dt.on = true; const char* e = getenv("SS64_DRILLS"); sscanf(e, "%d-%d:%d", &s_dt.at, &s_dt.last, &s_dt.way); drills_choose(list_for_player1()); printf("[drill] fighter %02X %s, %d moves\n", list_for_player1(), moves_name(list_for_player1()), (int)g_drills.size()); s_dt.at--; s_dt.wait = 1; }
+    if (s_dt.wait && !--s_dt.wait) {
+        if (s_dt.t0) say();
+        do s_dt.at++; while (s_dt.at < (int)g_drills.size() && !g_drills[s_dt.at].turn);
+        if (s_dt.at > s_dt.last || s_dt.at >= (int)g_drills.size()) { extern int g_side_same, g_side_other; printf("[drill] side: %d the same, %d not\n", g_side_same, g_side_other); exit(0); }
+        drills_go(s_dt.at); s_dt_in = drills_example(s_dt.way, getenv("SS64_GAP") ? atoi(getenv("SS64_GAP")) : 14); s_dt_at = 0; s_dt.t0 = hw_frame_number(); s_dt.hits0 = g_practice_hits; s_dt.seen = false; g_practice_rage = g_drills[s_dt.at].rage;
+    }
+    if (drills_input(st, b) || g_drill_done) if (g_drill_done && g_drill == s_dt.at) { s_dt.seen = true; g_drill_done = 2; }
+    if (g_drill != s_dt.at) drills_go(s_dt.at);
+    if (s_dt_at < s_dt_in.size()) {
+        const PastInput p = s_dt_in[s_dt_at++]; const int x = ((p.stick - 1) % 3 - 1) * practice_facing(), y = (p.stick - 1) / 3 - 1;
+        me[0] = y > 0; me[1] = y < 0; me[2] = x < 0; me[3] = x > 0; for (int i = 0; i < 4; i++) me[4 + i] = p.buttons >> i & 1;
+        if (s_dt_at == s_dt_in.size()) s_dt.wait = 150;
+    }
+}
+#endif
+extern "C" int g_practice_on;
 #ifdef TICKHIST
 #include "trace.h"
 #include <vector>
@@ -53,6 +84,14 @@ void platform_frame(void) {             // SS64_SKIP3D: every other step without
         fprintf(stderr, "[check] sound at frame 4200: %016llX\n", (unsigned long long)audio_check());
     }
     g_video3d_half = skip;
+    if (const char* d = getenv("SS64_DUMP")) {          // SS64_DUMP=file:frame,frame,...  main memory as it is then, big-endian
+        static std::string file = std::string(d).substr(0, std::string(d).find(':')); static const std::string list = "," + std::string(d).substr(std::string(d).find(':') + 1) + ",";
+        if (list.find("," + std::to_string(hw_frame_number()) + ",") != std::string::npos) {
+            FILE* f = fopen((file + "." + std::to_string(hw_frame_number())).c_str(), "wb");
+            for (uint32_t i = 0; i < 0x400000; i += 4) { const uint32_t w = __builtin_bswap32(*(uint32_t*)(g_ram + i)); fwrite(&w, 4, 1, f); }
+            fclose(f);
+        }
+    }
     if (getenv("SS64_RAMTOP") && (hw_frame_number() % 600) == 0) {      // how much of the main memory was ever used
         uint32_t top = 0; for (uint32_t i = 0; i < HW_RAM_SIZE; i += 4) if (*(uint32_t*)(g_ram + i)) top = i;
         fprintf(stderr, "[ram] frame %u: highest used %08X\n", hw_frame_number(), top);
@@ -76,6 +115,11 @@ int main(int argc, char** argv) {
     { extern const char* g_art_cache; g_art_cache = getenv("SS64_ART"); }
 #endif
     if (getenv("SS64_GAME")) g_game = atoi(getenv("SS64_GAME"));
+    { extern bool g_practice_p2, g_practice_rage; g_practice_on = getenv("SS64_PRACTICE") != nullptr; g_practice_p2 = getenv("SS64_P2"); g_practice_rage = getenv("SS64_RAGE");
+#ifdef SS64_GPU3D
+      if (getenv("SS64_DRILLS")) g_practice_show = drill_test_input;
+#endif
+    }
     hw_init(&cfg);
 #ifdef SS64_GPU3D
     { extern void gpu2d_start(void); gpu2d_start(); }

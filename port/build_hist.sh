@@ -10,7 +10,7 @@ INC="-I$R/port/stubinc -I$RT -I$GEN/gen_runtime -I$GEN/generated -D_fseeki64=fse
   for f in $GEN/generated/funcs_*.c; do echo "gen_$(basename $f .c) $f -O1"; done
   echo "func_table $GEN/gen_runtime/func_table.cpp -O1"
   for f in hw sound l7a1045 io_board kernel stubs video3d input romfs; do echo "rt_$f $RT/$f.cpp -O2"; done
-  for f in stubs_common stubs_video_host stubs_novideo main_host; do echo "port_$f $R/port/$f.cpp -O2"; done
+  for f in stubs_common stubs_video_host stubs_novideo main_host practice; do echo "port_$f $R/port/$f.cpp -O2"; done
   for f in $RT/audiocpu/*.cpp $RT/iomcu/*.cpp; do echo "rt_$(basename $f .cpp) $f -O2"; done
 ) > $R/build/hist/units.txt
 cat $R/build/hist/units.txt | xargs -P 2 -n 3 sh -c 'o='"$O"'/$0.o; case $0 in gen_*|func_table) h='$R/game/recomp/runtime/hw_mem.h';; *) h='"$HDR"';; esac; [ $o -nt $1 -a $o -nt $h ] || g++ -x c++ -std=c++20 $2 -w '"$INC"' -I$(dirname $1) -c $1 -o $o'

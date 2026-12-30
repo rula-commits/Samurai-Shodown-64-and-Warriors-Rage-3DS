@@ -29,11 +29,14 @@ extern "C" void w2_80001000(uint8_t*, recomp_context*);
 extern const char* g_art_cache;
 #include "moves_screen.h"  // the move list on the bottom screen
 #include "menu_screen.h"   // and the options menu
+#include "practice.h"
+#include "practice_screen.h"
+#include "drills.h"
 
 u32 __ctru_linear_heap_size = 90 * 1024 * 1024;  // packed art and programs, main RAM, 3D textures
 u32 __stacksize__ = 1024 * 1024;
 
-#define VERSION "2.0"
+#define VERSION "2.1"
 #define SS_DIR "sdmc:/3ds/ss64"
 #define END_FRAME 4200
 #define MEMORY_CHECK 0x9816B7D11F3090DEull      // what the PC version has after the same 4200 frames
@@ -201,16 +204,7 @@ static bool s_redraw = true, s_list_on;                // s_list_on: the picture
 static int s_help;                                    // screen refreshes the "now you can play" text stays
 static char s_status[40] = "";
 
-// same mapping as Sixty-Four Samurai's ss_movelist_id (player struct +0 character, +8 style)
-static int list_for_player1(void) {
-    if (g_game) return 0x40 | hw_read8(0x802FC863u);
-    const uint32_t s = 0x8003DBD0u, c = hw_read16(s), style = hw_read16(s + 8) & 1;
-    if (c <= 0x0A) return (int)(c * 2 + style);
-    if (c == 0x0B) return 0x1E;
-    if (c == 0x0C) return style ? 0x1B : 0x1F;
-    if (style && (c == 0x0D || c == 0x0E)) return c == 0x0E ? 0x1D : 0x1C;
-    return -1;
-}
+static bool s_pick_list;                               // practice: the list is up to pick a move from
 static bool s_lift;                                     // the finger that closed the menu must leave the screen first
 static void list_input(void) {
     static int now = -1; static bool any;
@@ -234,7 +228,10 @@ static void list_input(void) {
         }
         last_y = t.py; last_x = t.px;
     } else {
-        if (last_y >= 0 && travelled <= 5 && moves_tap(last_x, last_y)) s_redraw = true;
+        const bool tapped = last_y >= 0 && travelled <= 5;
+        const int pick = tapped && s_pick_list ? drills_of_entry(moves_pick(last_x, last_y)) : -1;
+        if (pick >= 0) { g_practice_show = nullptr; drills_go(pick); s_pick_list = false; s_redraw = true; }
+        else if (tapped && moves_tap(last_x, last_y)) s_redraw = true;
         last_y = -1;
     }
 }
@@ -246,14 +243,35 @@ static void list_show(void) {
 static void list_draw(void) {
     if (!s_redraw) return;
     s_redraw = false; s_list_on = true;
-    moves_draw(s_status);
+    if (g_practice_on && !s_pick_list) practice_screen_draw(); else moves_draw(s_status);
     list_show();
 }
 
+// ---- practice: the move to do now; the list to pick one from
+static void practice_bottom(bool touched, touchPosition t) {
+    if (practice_screen_step() && !s_pick_list) s_redraw = true;
+    if (g_practice.phase != PR_FIGHT) return;
+    practice_screen_fighter(list_for_player1());
+    if (s_pick_list) {
+        if (touched && !s_lift && t.py < 22) { s_pick_list = false; s_redraw = s_lift = true; return; }
+        list_input();
+        return;
+    }
+    if (s_lift) { if (!(hidKeysHeld() & KEY_TOUCH)) s_lift = false; }
+    else if (touched) {
+        const int r = practice_screen_tap(t.px, t.py);
+        if (r) s_redraw = true;
+        if (r == PT_LIST) { s_pick_list = s_lift = true; g_moves_hint = "tap a move to practise it"; g_moves_corner = "BACK"; }
+    }
+    u32 taken = 0; for (int a = 0; a < ACT_COUNT; a++) taken |= k_pad[g_set.key[a]].mask;
+    const u32 keys = hidKeysDown() & ~taken;
+    if (keys & (KEY_L | KEY_R)) { g_practice_show = nullptr; drills_step(keys & KEY_R ? 1 : -1); s_redraw = true; }
+}
 // ---- saving: the arcade's own save memory (scores, records, operator settings) and our settings --------
 #define SAVE_FILE (g_game ? SS_DIR "/save2.bin" : SS_DIR "/save.bin")
 #define SAVE_NEW (g_game ? SS_DIR "/save2.bin.new" : SS_DIR "/save.bin.new")
 #define SET_FILE SS_DIR "/settings.txt"
+#define RESTART_FILE SS_DIR "/again.txt"             // practice starts again to choose another fighter
 static u8 s_saved[0x4000]; static bool s_fresh;
 static void save_load(void) {
     u32* nv = hw_phys_words(0x1F800000);
@@ -316,7 +334,8 @@ static bool menu_run(void) {
         if (r == MENU_COIN) { if (hw_game_option_get(GOPT_FREE_PLAY) == 1) continue; s_coin = 12; break; }
         if (r == MENU_CLOSE) break;
         if (r == MENU_QUIT) { quit = true; break; }
-        if (r == MENU_SWITCH) { aptSetChainloaderToSelf(); quit = true; break; }      // (start again: the picker)
+        if (r == MENU_FIGHTER) if (FILE* f = fopen(RESTART_FILE, "wb")) { fputc('1' + g_game, f); fclose(f); }
+        if (r == MENU_SWITCH || r == MENU_FIGHTER) { aptSetChainloaderToSelf(); quit = true; break; }      // (start again: the picker)
         if (changed) { menu_draw(); list_show(); }
     }
     settings_save(SET_FILE); save_write();
@@ -365,7 +384,7 @@ void platform_frame(void) {
             if (log) fprintf(stderr, "[2d] pictures %u, pieces drawn %u, made %u, no place %u\n", (unsigned)(s_pictures - pics0), (unsigned)g_g2stats.quads, (unsigned)g_g2stats.made, (unsigned)g_g2stats.full);
             const u32 pics = s_pictures - pics0; pics0 = s_pictures; g_g2stats = {};
             if (s_test || g_set.speed) snprintf(s_status, sizeof s_status, "%d%% speed  %u pictures/s", (int)(100 * std::min(1.0f, 33.7f / (block_total / n))), (unsigned)(pics * 29.7f / n + 0.5f));
-            if (s_list_on && !s_help && s_status[0]) { moves_status(s_status); list_show(); }
+            if (s_list_on && !s_help && s_status[0] && (!g_practice_on || s_pick_list)) { moves_status(s_status); list_show(); }
             block_total = block_game = block_3d = block_sound = block_io = block_core = block_mix = block_draw = block_gpu = 0; block_steps = 0;
         }
     }
@@ -402,11 +421,12 @@ void platform_frame(void) {
         leave(0);
     }
     if (s_help && !--s_help) s_redraw = true;
-    list_input();
+    if (g_practice_on) { touchPosition t = {}; const bool touch = hidKeysDown() & KEY_TOUCH; if (touch) hidTouchRead(&t); practice_bottom(touch, t); }
+    else list_input();
     if (!(frame & 1)) {
         if (!s_help) list_draw();
         // never faster than the arcade: wait for this step's time (the menus of the test run flat out)
-        if (fighting || (s_playing && frame > 620)) {               // (the power-on checks run flat out)
+        if (fighting || (s_playing && frame > 620 && !practice_rush())) {               // (the power-on checks run flat out)
             const u64 step = (u64)(33.653 * CPU_TICKS_PER_MSEC);
             const u64 t = svcGetSystemTick();
             // Too late for this step? Then only every other step gets a picture for a while (it is the step that must be on time).
@@ -536,19 +556,28 @@ int main(void) {
         leave(1);
     }
     if (s_test) { if (FILE* f = fopen(SS_DIR "/test.txt", "rb")) { if (fgetc(f) == '2' && k_both && exists((s_zip_dir + "/sams64_2.zip").c_str())) g_game = 1; fclose(f); } }
-    else if (g_can_switch) {                            // which game?
-        int last = 0; if (FILE* f = fopen(SS_DIR "/game.txt", "rb")) { last = fgetc(f) == '2'; fclose(f); }
-        pick_start(last); pick_draw(); list_show();
-        for (int g = -1; g < 0;) {
-            gspWaitForVBlank();
-            if (!aptMainLoop()) leave(0, false);
-            hidScanInput();
-            touchPosition t = {}; const bool touch = hidKeysDown() & KEY_TOUCH; if (touch) hidTouchRead(&t);
-            bool changed; g = pick_step(hidKeysDown() & ~KEY_TOUCH, touch ? t.px : -1, t.py, &changed);
-            if (changed) { pick_draw(); list_show(); }
-            if (g >= 0) g_game = g;
+    else {                                              // which game, and play or practice?
+        int last = g_game, again = 0; if (FILE* f = fopen(SS_DIR "/game.txt", "rb")) { last = fgetc(f) == '2'; fclose(f); }
+        if (FILE* f = fopen(RESTART_FILE, "rb")) { again = fgetc(f) == '2' ? 2 : 1; fclose(f); remove(RESTART_FILE); }
+        if (again && (g_can_switch || again - 1 == g_game)) { g_game = again - 1; g_practice_on = 1; }
+        else {
+            const int only = g_game; int page = g_can_switch ? 0 : 1;
+            pick_start(page, page ? 0 : last); pick_draw(); list_show();
+            for (;;) {
+                gspWaitForVBlank();
+                if (!aptMainLoop()) leave(0, false);
+                hidScanInput();
+                touchPosition t = {}; const bool touch = hidKeysDown() & KEY_TOUCH; if (touch) hidTouchRead(&t);
+                bool changed; const int g = pick_step(hidKeysDown() & ~KEY_TOUCH, touch ? t.px : -1, t.py, &changed);
+                if (g == -2) { page = 0; pick_start(0, g_game); }
+                else if (g >= 0 && !page) { g_game = g; page = 1; pick_start(1, 0); changed = true; }
+                else if (g >= 0) { g_practice_on = g; break; }
+                if (changed) { pick_draw(); list_show(); }
+            }
+            if (!g_can_switch) g_game = only;
+            else if (g_game != last) if (FILE* f = fopen(SS_DIR "/game.txt", "wb")) { fputc('1' + g_game, f); fclose(f); }
         }
-        if (g_game != last) if (FILE* f = fopen(SS_DIR "/game.txt", "wb")) { fputc('1' + g_game, f); fclose(f); }
+        g_menu_practice = g_practice_on;
         moves_draw("Loading, please wait..."); list_show();
     }
     say("%s", game().name);

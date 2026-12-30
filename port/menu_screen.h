@@ -11,11 +11,12 @@ void settings_default(void);
 void settings_apply(void);                                              // button names for the move list
 bool settings_load(const char* file);
 bool settings_save(const char* file);
-enum { MENU_STAY, MENU_CLOSE, MENU_QUIT, MENU_COIN, MENU_SWITCH };
+enum { MENU_STAY, MENU_CLOSE, MENU_QUIT, MENU_COIN, MENU_SWITCH, MENU_FIGHTER };
 extern bool g_can_switch;                                               // both games are on the card
-// the game picker shown at the start: 0 or 1 when one is picked, -1 while choosing
+extern bool g_menu_practice;                                            // practice is on: another fighter instead of a coin
+// the pickers shown at the start, page 0 the game, page 1 play or practice: 0 or 1 when one is picked, -1 while choosing, -2 back
 int pick_step(uint32_t down, int x, int y, bool* changed);
-void pick_start(int game);
+void pick_start(int page, int which);
 void pick_draw(void);
 struct MenuGame { int (*get)(int option); void (*set)(int option, int value); };   // the arcade's own options (hw.h GOPT_)
 void menu_open(const MenuGame& game);

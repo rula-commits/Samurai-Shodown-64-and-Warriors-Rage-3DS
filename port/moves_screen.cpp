@@ -40,7 +40,9 @@ void icon(int n, int x, int y) {
 }
 // One line of inputs or several. With paint false it only measures: *wide = the widest line. Returns the lines used.
 // 1-9 stick directions as on a number pad, A-D buttons, '+', ',' = then, (word)
+const uint64_t* s_lit;                                                    // practice: what is done already
 int inputs(const char* s, int x0, int y, int right, bool paint, int* wide) {
+    int at = 0;
     const char* const* key = g_moves_key;
     auto ink = [&](int i) -> uint32_t { switch (key[i][1] ? 0 : key[i][0]) { case 'Y': return 0x35d07a; case 'X': return 0x4aa8ff; case 'B': return 0xffd23a; case 'A': return 0xff5a5a; } return 0xd0d0dc; };
     int x = x0, lines = 1, most = 0;
@@ -60,13 +62,14 @@ int inputs(const char* s, int x0, int y, int right, bool paint, int* wide) {
         if (x + need > right && x > x0) { x = x0; lines++; }
         if (paint) {
             const int ly = y + (lines - 1) * LINE;
+            if (s_lit && at < 128 && s_lit[at >> 6] >> (at & 63) & 1) { box(x - 1, ly - 1, x + w - 2, ly + 19, 22, 120, 60); box(x - 1, ly + 18, x + w - 2, ly + 19, 60, 230, 120); }
             if (c >= '1' && c <= '9') icon(c - '1', x, ly);
             else if (c >= 'A' && c <= 'D') { icon(9 + c - 'A', x, ly); text(1, x + ICON + 1, ly + 5, key[c - 'A'], ink(c - 'A')); }
             else if (c == '+') { box(x + 1, ly + 8, x + 8, ly + 10, 90, 200, 235); box(x + 4, ly + 5, x + 6, ly + 13, 90, 200, 235); }
             else if (c == ',') for (int k = 0; k < 4; k++) { box(x + 2 + k, ly + 5 + k, x + 4 + k, ly + 6 + k, 150, 150, 165); box(x + 2 + k, ly + 12 - k, x + 4 + k, ly + 13 - k, 150, 150, 165); }
             else text(1, x + 2, ly + 3, s + 1, !strncmp(s, "(RAGE)", 6) || !strncmp(s, "(MAX)", 5) ? 0xff6a3a : 0xc8c8d4, n - 2);
         }
-        x += w; most = std::max(most, x - x0); s += n;
+        x += w; most = std::max(most, x - x0); s += n; at++;
     }
     if (wide) *wide = most;
     return *s || x > x0 || lines > 1 ? lines : 0;
@@ -127,6 +130,22 @@ bool moves_choose(int id) {
     lay_out();
     return true;
 }
+bool moves_entry(int id, int i, MovesEntry* o) {
+    for (const MList& m : k_lists) if (m.id == id) { if (i < 0 || i >= m.count) return false; const MEntry& e = m.e[i]; *o = {e.move != 0, e.depth, e.name, e.in, e.note}; return true; }
+    return false;
+}
+const char* moves_name(int id) { for (const MList& m : k_lists) if (m.id == id) return m.name; return ""; }
+int moves_pick(int x, int y) {
+    if (!s_list || y < TOP || y >= BOTTOM) return -1;
+    for (const Row& r : s_rows) if (y - TOP + s_scroll >= r.y && y - TOP + s_scroll < r.y + r.h) {
+        const long n = r.e - s_list->e;
+        return !r.e->move || x < left_of(*r.e) || n < 0 || n >= s_list->count ? -1 : (int)n;
+    }
+    return -1;
+}
+int ui_inputs(const char* in, int x, int y, int right, bool paint, const uint64_t* lit) { s_lit = lit; const int n = inputs(in, x, y, right, paint, nullptr); s_lit = nullptr; return n; }
+int ui_words(const char* s, int x, int y, int right, bool paint) { return words(s, x, y, right, paint); }
+const char *g_moves_hint = nullptr, *g_moves_corner = nullptr;
 void moves_scroll(int dots) { s_scroll += dots; clamp(); }
 bool moves_tap(int x, int y) {
     if (y < TOP || y >= BOTTOM) return false;
@@ -161,7 +180,7 @@ void moves_status(const char* status) {
     s_clip0 = 0; s_clip1 = MOVES_H;
     box(0, BOTTOM + 2, MENU_BTN_X, MOVES_H, 0, 0, 0);
     if (status && *status) text(1, LEFT, BOTTOM + 1, status, 0x35d07a);
-    else text(1, LEFT, BOTTOM + 1, s_list ? "tap: open   drag: scroll   L R" : "SELECT: menu", 0x9a9aa8);
+    else text(1, LEFT, BOTTOM + 1, g_moves_hint ? g_moves_hint : s_list ? "tap: open   drag: scroll   L R" : "SELECT: menu", 0x9a9aa8);
 }
 void ui_clear(void) { memset(g_moves_px, 0, sizeof g_moves_px); s_clip0 = 0; s_clip1 = MOVES_H; }
 void ui_box(int x0, int y0, int x1, int y1, uint32_t c) { box(x0, y0, x1, y1, c >> 16, c >> 8 & 255, c & 255); }
@@ -181,7 +200,8 @@ void moves_draw(const char* status) {
     }
     else {
         text(0, LEFT, 2, s_list->name, 0xffffff);
-        text(1, RIGHT + 6 - text_w(1, "1P"), 5, "1P", 0xff7a5a);
+        const char* corner = g_moves_corner ? g_moves_corner : "1P"; if (g_moves_corner) box(RIGHT - 6 - text_w(1, corner), 0, MOVES_W, TOP - 3, 70, 12, 24);
+        text(1, RIGHT + 6 - text_w(1, corner), 4, corner, g_moves_corner ? 0xffffff : 0xff7a5a);
         s_clip0 = TOP; s_clip1 = BOTTOM;
         for (const Row& r : s_rows) {
             const int y = TOP + r.y - s_scroll;

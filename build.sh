@@ -29,5 +29,8 @@ if [ "$TWO" ] && [ ! -f build/gen/v53_xlate2.inc ]; then
   (cd build/hist/w2demo && SS64_GAME=1 HIST_RAM=1 HIST_FROM=1 HIST_COUNT=17990 ../probe "$R/roms/unpacked" 18000 "" > log.txt 2>&1)
   python3 scripts/v53_translate.py build/gen/v53_xlate2.inc build/hist/w2fight build/hist/w2demo
 fi
+# (already there when translated by this version; a folder translated by an older one gets it now)
+python3 port/patch_practice.py build/translate/recomp/generated func_800E3618 800E3620
+[ -z "$TWO" ] || python3 port/patch_practice.py build/t2/recomp/generated w2_80175514 801755FC
 step "5. The 3DS program"; bash port/build_3ds.sh
 echo; echo "Done: build/3ds/ss64.cia  (for your own console only: it contains the translated game)"
