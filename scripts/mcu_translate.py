@@ -3,7 +3,9 @@
 usage: mcu_translate.py <out> <tmp87ph40an.bin> <mcu_*.txt> ...
 Same rules as v53_translate.py: a block runs only when no interrupt is waiting, no timer is due and all of
 it fits in the time slice; anything unusual (interrupt and timer registers, odd addresses) goes back to the
-interpreter. HF is not kept (only DAA/DAS read it, and they are left to the interpreter)."""
+interpreter. HF is not kept (only DAA/DAS read it, and they are left to the interpreter).
+Every instruction is also written out by itself (the xl_s functions): where the slice ends or a timer comes due in the
+middle of a block, these go on to exactly that instruction. There are few of them, but they were most of the work."""
 import sys, collections
 OUT, ROM, HISTS = sys.argv[1], sys.argv[2], sys.argv[3:]
 rom = open(ROM, 'rb').read(); assert len(rom) == 0x8000
@@ -257,7 +259,7 @@ def find(x):
 for l in blocks:
     for t in b_succ(l):
         if t in blocks: parent[find(t)] = find(l)
-regions = collections.defaultdict(list)
+regions = collections.defaultdict(list)       # (parts that jump to each other: for the single instructions)
 for l in sorted(blocks): regions[find(l)].append(l)
 ALL = set('jzc'); live_in = {l: set() for l in blocks}
 def flow(l):
@@ -354,8 +356,9 @@ class Emit:
         s.flag('c', cy); s.flag('j', cy); s.flag('z', '%s == 0' % n); return n
     def cpl(s): x = s.tmp(s.f('c')); s.flag('j', x); s.flag('c', '!%s' % x)
 
-def emit_block(l, region, writes_all):
-    b = blocks[l]; e = Emit(); e.blk = b; _, e.after = flow(l); total = sum(i.clk for i in b)
+def emit_block(l, region, single=False):
+    away = lambda t: 'pc = %s; goto out;' % t if single else 'pc = %s; goto next;' % t      # (where to is only known while running)
+    b = [ins[l]] if single else blocks[l]; e = Emit(); e.blk = b; e.after = [ALL] if single else flow(l)[1]; total = sum(i.clk for i in b)
     go = lambda t: 'goto L%X;' % t if t in region else 'pc = 0x%X; goto out;' % t
     worst = total + (2 if b[-1].kind == 'jcc' else 0)
     for k, i in enumerate(b):
@@ -369,28 +372,42 @@ def emit_block(l, region, writes_all):
             cd = e.tmp(cd); e.flag('j', '1'); e.fl.update(e.new); st = e.store(e.after[k], e.fl)
             e.out('%s n += %d; if (%s) { n += 2; %s } %s' % (st, total, cd, go(i.target), go(i.a + i.n)))
         elif i.kind == 'jmp': e.flag('j', '1'); e.fl.update(e.new); e.out('%s n += %d; %s' % (e.store(e.after[k], e.fl), total, go(i.target)))
-        elif i.kind == 'jmpr': t = e.tmp(e.rd16(e.place(i.target, 2))); e.flag('j', '1'); e.fl.update(e.new); e.out('%s n += %d; pc = %s; goto out;' % (e.store(e.after[k], e.fl), total, t))
-        elif i.kind == 'call': e.push16(str(i.a + i.n)); e.out('%s n += %d; pc = 0x%X; goto out;' % (e.store(e.after[k], e.fl), total, i.target))
-        elif i.kind == 'ret': t = e.tmp(e.pop16()); e.out('%s n += %d; pc = %s; goto out;' % (e.store(e.after[k], e.fl), total, t))
+        elif i.kind == 'jmpr': t = e.tmp(e.rd16(e.place(i.target, 2))); e.flag('j', '1'); e.fl.update(e.new); e.out('%s n += %d; %s' % (e.store(e.after[k], e.fl), total, away(t)))
+        elif i.kind == 'call': e.push16(str(i.a + i.n)); e.out('%s n += %d; %s' % (e.store(e.after[k], e.fl), total, go(i.target)))
+        elif i.kind == 'ret': t = e.tmp(e.pop16()); e.out('%s n += %d; %s' % (e.store(e.after[k], e.fl), total, away(t)))
         e.fl.update(e.new)
     if not b[-1].kind: e.out('%s n += %d; %s' % (e.store(e.after[-1], e.fl), total, go(b[-1].a + b[-1].n)))
+    if single:
+        L = ['    L%X:' % l, '    if (n >= limit) { pc = 0x%X; goto out; }' % l]
+        if l in blocks:                    # (a whole block fits again: back to those)
+            w = blocks[l]; L.append('    if (n && n + %d < limit) { pc = 0x%X; goto out; }' % (sum(i.clk for i in w) + (2 if w[-1].kind == 'jcc' else 0), l))
+        return L + ['    {'] + e.lines + ['    }']
     return ['    L%X:' % l, '    if (__builtin_expect(n + %d >= limit, 0)) { pc = 0x%X; goto out; }' % (worst, l), '    {'] + e.lines + ['    }']
 bad = True
 while bad:                                 # (an instruction found untranslatable while writing it out)
-    bad = False; body = []; entries = []
+    bad = False; body = []; entries = []; singles = []
+    # the blocks: all in one function, so that calls and returns stay inside it
+    reg = sorted(blocks); S = set(reg); L = []
+    for l in reg: L += emit_block(l, S)
+    body += ['static void xl_run(Tlcs870& c, uint32_t entry) {', '    int32_t n = 0; const int32_t limit = c.m_xl_limit; uint32_t pc; uint8_t* R = c.m_intram + (c.m_RBS & 15) * 8;',
+             'again:', '    switch (entry) {'] + ['    case %d: goto L%X;' % (k, l) for k, l in enumerate(reg)] + ['    default: __builtin_unreachable();', '    }']
+    body += L + ['next:', '    if (pc >= 0x8000 && (entry = map[pc - 0x8000]) != 0xffff) goto again;', 'out:', '    c.m_pc = pc; c.m_xl_used = n;', '}']
+    entries = reg
     order = sorted(regions.values(), key=lambda r: -sum(count[l] for l in r))
     for n, reg in enumerate(order):
-        S = set(reg); L = []
-        for l in reg: L += emit_block(l, S, True)
-        body += ['static void xl_r%d(Tlcs870& c, uint32_t entry) {' % n, '    int32_t n = 0; const int32_t limit = c.m_xl_limit; uint32_t pc; uint8_t* R = c.m_intram + (c.m_RBS & 15) * 8;']
-        if len(reg) > 1: body += ['    switch (entry) {'] + ['    case %d: goto L%X;' % (k, l) for k, l in enumerate(reg[1:], 1)] + ['    default: break;', '    }']
-        body += L + ['out:', '    c.m_pc = pc; c.m_xl_used = n;', '}']
-        for k, l in enumerate(reg): entries.append((l, n, k))
-entries.sort()
+        each = sorted({i.a for l in reg for i in blocks[l]} - {a for a, _, _ in singles}); S = set(each)
+        if not each: each = [reg[0]]; S = set(each)
+        body += ['static void xl_s%d(Tlcs870& c, uint32_t entry) {' % n, '    int32_t n = 0; const int32_t limit = c.m_xl_limit; uint32_t pc; uint8_t* R = c.m_intram + (c.m_RBS & 15) * 8;']
+        if len(each) > 1: body += ['    switch (entry) {'] + ['    case %d: goto L%X;' % (k, l) for k, l in enumerate(each[1:], 1)] + ['    default: break;', '    }']
+        for l in each: body += emit_block(l, S, True)
+        body += ['out:', '    c.m_pc = pc; c.m_xl_used = n;', '}']
+        singles += [(l, n, k) for k, l in enumerate(each)]
 with open(OUT, 'w') as f:
     f.write("// Generated by scripts/mcu_translate.py from the player's own ROMs. Do not edit, do not share.\n" + '\n'.join(body) + '\n')
-    f.write('typedef void (*XlFn)(Tlcs870&, uint32_t);\nstatic constexpr XlFn xl_fn[%d] = {%s};\n' % (len(order), ', '.join('xl_r%d' % n for n in range(len(order)))))
-    f.write('struct XlEntry { uint16_t at, region, entry; };\nstatic constexpr XlEntry xl_entries[%d] = {\n' % len(entries) + ''.join('    {0x%X, %d, %d},\n' % x for x in entries) + '};\n')
+    f.write('typedef void (*XlFn)(Tlcs870&, uint32_t);\n')
+    f.write('static constexpr XlFn xl_sfn[%d] = {%s};\n' % (len(order), ', '.join('xl_s%d' % n for n in range(len(order)))))
+    f.write('struct XlEntry { uint16_t at, region, entry; };\nstatic constexpr uint16_t xl_entries[%d] = {' % len(entries) + ', '.join('0x%X' % x for x in entries) + '};\n')
+    singles.sort(); f.write('static constexpr XlEntry xl_singles[%d] = {\n' % len(singles) + ''.join('    {0x%X, %d, %d},\n' % x for x in singles) + '};\n')
     h = 2166136261
     for x in rom: h = ((h ^ x) * 16777619) & 0xFFFFFFFF
     f.write('static constexpr uint32_t XL_HASH = 0x%08Xu;\n' % h)

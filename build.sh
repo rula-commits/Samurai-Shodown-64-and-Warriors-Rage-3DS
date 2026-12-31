@@ -21,6 +21,8 @@ if [ ! -f build/gen/v53_xlate.inc ]; then
   python3 scripts/mcu_translate.py build/gen/mcu_xlate.inc roms/unpacked/hng64/tmp87ph40an.bin build/hist/fight/mcu_1.txt build/hist/demo/mcu_1.txt
   python3 scripts/v53_translate.py build/gen/v53_xlate.inc build/hist/fight build/hist/demo
 fi
+# (translated by an older version of this: again)
+[ build/gen/mcu_xlate.inc -nt scripts/mcu_translate.py ] || python3 scripts/mcu_translate.py build/gen/mcu_xlate.inc roms/unpacked/hng64/tmp87ph40an.bin build/hist/fight/mcu_1.txt build/hist/demo/mcu_1.txt
 if [ "$TWO" ] && [ ! -f build/gen/v53_xlate2.inc ]; then
   step "4b. Warriors Rage's sound program"
   bash port/build_hist.sh

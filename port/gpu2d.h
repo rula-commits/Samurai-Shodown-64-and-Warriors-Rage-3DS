@@ -31,6 +31,7 @@ const uint8_t* art2d_block(bool sprites, uint32_t offset);    // unpacked bytes 
 
 // from the backend
 uint16_t* g2back_atlas(int which);                            // RGBA5551 in tiles of 8x8, each in the chip's zigzag order
+extern uint64_t g2_fresh[G2_ATLASES];                         // rows of pieces drawn into since the chip last had them, one bit each
 GVert* g2back_verts(void);                                    // room for G2_MAXQUADS * 6
 void gpu2d_start(void);
 const G2Frame& gpu2d_build(void);                             // reads the arcade's 2D memory as it is now

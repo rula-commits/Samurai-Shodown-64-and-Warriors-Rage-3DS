@@ -881,10 +881,10 @@ index 1c93810..fb4883e 100644
      if (g_int0 && now >= g_int0_off_at) { g_mcu.set_input_line(0, false); g_int0 = false; }
  }
 diff --git a/recomp/runtime/iomcu/tlcs870.cpp b/recomp/runtime/iomcu/tlcs870.cpp
-index be0f2f6..1909785 100644
+index be0f2f6..ea37bec 100644
 --- a/recomp/runtime/iomcu/tlcs870.cpp
 +++ b/recomp/runtime/iomcu/tlcs870.cpp
-@@ -40,6 +40,15 @@
+@@ -40,6 +40,17 @@
  #include <cstdio>
  #include <cstring>
  
@@ -893,14 +893,16 @@ index be0f2f6..1909785 100644
 +{
 +#include "mcu_xlate.inc"
 +	static uint16_t map[0x8000];          // address - 0x8000 -> number in xl_entries (0xffff: none)
++	static uint16_t single[0x8000];       // the same for xl_singles
 +};
 +uint16_t Tlcs870::Xl::map[0x8000];
++uint16_t Tlcs870::Xl::single[0x8000];
 +#endif
 +
  Tlcs870::Tlcs870()
  {
  	std::memset(m_rom, 0, sizeof(m_rom));
-@@ -63,6 +72,14 @@ void Tlcs870::load_rom(const uint8_t* data, size_t size)
+@@ -63,6 +74,17 @@ void Tlcs870::load_rom(const uint8_t* data, size_t size)
  	}
  	std::memset(m_rom, 0, sizeof(m_rom));
  	std::memcpy(m_rom + (sizeof(m_rom) - size), data, size);
@@ -910,12 +912,15 @@ index be0f2f6..1909785 100644
 +	m_xl_on = h == Xl::XL_HASH;
 +	std::memset(Xl::map, 0xff, sizeof(Xl::map));
 +	for (uint32_t i = 0; i < sizeof(Xl::xl_entries) / sizeof(Xl::xl_entries[0]); i++)
-+		Xl::map[Xl::xl_entries[i].at - 0x8000] = uint16_t(i);
++		Xl::map[Xl::xl_entries[i] - 0x8000] = uint16_t(i);
++	std::memset(Xl::single, 0xff, sizeof(Xl::single));
++	for (uint32_t i = 0; i < sizeof(Xl::xl_singles) / sizeof(Xl::xl_singles[0]); i++)
++		Xl::single[Xl::xl_singles[i].at - 0x8000] = uint16_t(i);
 +#endif
  }
  
  void Tlcs870::logf(const char* fmt, ...)
-@@ -274,6 +291,8 @@ void Tlcs870::port_w(int n, uint8_t data)
+@@ -274,6 +296,8 @@ void Tlcs870::port_w(int n, uint8_t data)
  
  void Tlcs870::run_timers(uint64_t upto)
  {
@@ -924,7 +929,7 @@ index be0f2f6..1909785 100644
  	for (;;)
  	{
  		int best = -1;
-@@ -287,7 +306,13 @@ void Tlcs870::run_timers(uint64_t upto)
+@@ -287,7 +311,13 @@ void Tlcs870::run_timers(uint64_t upto)
  			}
  		}
  		if (best < 0)
@@ -938,7 +943,7 @@ index be0f2f6..1909785 100644
  		const uint64_t saved = m_now;
  		m_now = when; // a timer that re-arms itself does so relative to its own expiry time
  		m_timer_deadline[best] = NEVER;
-@@ -514,25 +539,11 @@ void Tlcs870::set_irq_line(int irqline, int state)
+@@ -514,25 +544,11 @@ void Tlcs870::set_irq_line(int irqline, int state)
  
  void Tlcs870::check_interrupts()
  {
@@ -969,7 +974,7 @@ index be0f2f6..1909785 100644
  }
  
  void Tlcs870::take_interrupt(int priority)
-@@ -554,6 +565,11 @@ void Tlcs870::take_interrupt(int priority)
+@@ -554,6 +570,11 @@ void Tlcs870::take_interrupt(int priority)
      Execution
  *************************************************************************************************************/
  
@@ -981,7 +986,7 @@ index be0f2f6..1909785 100644
  int Tlcs870::run(int cycles)
  {
  	if (cycles <= 0)
-@@ -562,9 +578,32 @@ int Tlcs870::run(int cycles)
+@@ -562,9 +583,47 @@ int Tlcs870::run(int cycles)
  	int executed = 0;
  	while (executed < cycles)
  	{
@@ -989,17 +994,32 @@ index be0f2f6..1909785 100644
 +		// Translated blocks only run while no interrupt can be taken and no timer comes due (m_xl_limit).
 +		if (m_xl_on && m_pc >= 0x8000 && !((m_IL & 0xfff8) && (m_EIR & 1)))
 +		{
++			const uint64_t due = m_next_timer > m_total_cycles ? m_next_timer - m_total_cycles : 0;
++			m_xl_limit = due < uint64_t(cycles - executed) ? int32_t(due) : cycles - executed;
 +			const uint32_t n = Xl::map[(m_pc - 0x8000) & 0x7fff];
 +			if (n != 0xffff)
 +			{
-+				const uint64_t due = m_next_timer > m_total_cycles ? m_next_timer - m_total_cycles : 0;
-+				m_xl_limit = due < uint64_t(cycles - executed) ? int32_t(due) : cycles - executed;
-+				Xl::xl_fn[Xl::xl_entries[n].region](*this, Xl::xl_entries[n].entry);
++				Xl::xl_run(*this, n);
 +				if (m_xl_used)
 +				{
 +					executed += m_xl_used;
 +					m_total_cycles += m_xl_used;
 +					m_now = m_total_cycles;
++					continue;
++				}
++			}
++			// The slice ends, or a timer comes due, in the middle of the block: one instruction at a time up to there.
++			const uint32_t k = Xl::single[(m_pc - 0x8000) & 0x7fff];
++			if (k != 0xffff)
++			{
++				Xl::xl_sfn[Xl::xl_singles[k].region](*this, Xl::xl_singles[k].entry);
++				if (m_xl_used)
++				{
++					executed += m_xl_used;
++					m_total_cycles += m_xl_used;
++					m_now = m_total_cycles;
++					m_addr = m_pc;            // (an interrupt now goes back to here)
++					run_timers(m_now);
 +					continue;
 +				}
 +			}

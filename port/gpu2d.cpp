@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-G2Stats g_g2stats; float g2_eyes = 0;
+G2Stats g_g2stats; float g2_eyes = 0; uint64_t g2_fresh[G2_ATLASES];
 namespace {
 typedef uint32_t u32; typedef int32_t s32;
 u32 *vram, *vregs, *tc, *palram, *sprram, *sprregs;
@@ -89,6 +89,7 @@ bool piece_make(Atlas& a, int c, int kind, u32 code, const uint16_t* clut) {
     const uint8_t* s = art2d_block(kind >= 4, code * bytes[kind]);
     const int cx = c % a.across, cy = c / a.across, wtiles = a.across * a.step / 8;
     u32 any = 0;
+    g2_fresh[&a - A] |= 1ull << cy;
     if (kind < 2) unzig(a.px + (cy * wtiles + cx) * 64, s, kind, 0, clut, any);
     else for (int q = 0; q < 4; q++) {
         static const int off[6][2] = {{0, 0}, {0, 0}, {32, 64}, {128, 64}, {0, 64}, {128, 64}};
