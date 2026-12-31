@@ -36,7 +36,7 @@ extern const char* g_art_cache;
 u32 __ctru_linear_heap_size = 90 * 1024 * 1024;  // packed art and programs, main RAM, 3D textures
 u32 __stacksize__ = 1024 * 1024;
 
-#define VERSION "2.4"
+#define VERSION "2.5"
 #define SS_DIR "sdmc:/3ds/ss64"
 #define END_FRAME 4200
 #define MEMORY_CHECK 0x9816B7D11F3090DEull      // what the PC version has after the same 4200 frames

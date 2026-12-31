@@ -1,5 +1,7 @@
 #include "practice_screen.h"
 #include "practice.h"
+#include "hw.h"
+#include "games.h"
 #include "drills.h"
 #include "moves_screen.h"
 #include <algorithm>
@@ -15,7 +17,7 @@ static void show_input(bool me[10]) {                   // up down left right A 
         if (practice_move() >= 0) { if (++s_walk > 400) s_walk = 0; return; }             // (still busy)
         const int d = practice_distance();
         if (d < s_walk_best - 1) { s_walk_best = d; s_walk_still = 0; } else s_walk_still++;
-        if (s_walk_still > 14 || ++s_walk > 260) { s_walk = 0; s_rest = 30; return; }
+        if (s_walk_still > 14 || (g_game && d < 240) || ++s_walk > 260) { s_walk = 0; s_rest = 30; return; }
         me[practice_facing() > 0 ? 3 : 2] = true; return;
     }
     if (s_rest) { s_rest--; return; }                       // (or the steps would count as the beginning of the command)

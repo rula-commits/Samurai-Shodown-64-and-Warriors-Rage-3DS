@@ -74,6 +74,7 @@ refills. The bottom screen shows one move, and its inputs light up as you enter 
 
 - Moves in several parts: "Wait..." and "Now!" say when to begin the next part. "Correct!" comes when the game itself does the
   move, and otherwise a hint says whether to be a little later, a little sooner, or closer.
+- Moves with "hold": keep holding the button from the first press. Hanma picks up his ball first when a move needs it.
 - Next, Back: another move. List: tap any move to practice it. Show me: the program walks up if it has to and does the move once.
 - Moves that need the rage gauge get it filled.
 - For all other moves, "Correct!" means the command was entered in order and in time. It does not mean that the move hit.
