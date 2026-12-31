@@ -6,7 +6,6 @@ extern uint16_t g_moves_px[MOVES_W * MOVES_H];     // RGB565, column by column f
 bool moves_choose(int id);                         // which fighter; false: no list for that one
 void moves_scroll(int dots);                       // + down
 bool moves_tap(int x, int y);                      // opens or closes what is under the stylus; false: nothing there
-void moves_section(int step);                      // to the next (+1) or previous (-1) heading
 void moves_draw(const char* status);               // paints g_moves_px
 void moves_status(const char* status);             // only the words at the bottom left
 extern const char* g_moves_key[4];                 // the 3DS button for each arcade button A-D

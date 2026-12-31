@@ -3,6 +3,7 @@
 #include "practice.h"
 #include "hw.h"
 #include "games.h"
+#include <cmath>
 #include <cstring>
 extern "C" int g_practice_on; int g_practice_on = 0;
 #ifndef SS64_3DS
@@ -105,6 +106,18 @@ extern "C" void game_damage_hook(recomp_context* c) {
     g_practice_hits++;
     if (!g_game) { if ((int32_t)c->r3 <= 0) c->r3 = 1; }
     else c->r17 = 1;
+}
+int practice_move(void) {
+    const uint16_t v = hw_read16(g_game ? 0x802AD0AAu : 0x8003DC2Au);
+    static uint32_t since; const uint32_t now = hw_frame_number();
+    if (v) since = now;                                                        // (0 is a move too, a short one; but also what is there before the first)
+    return v == 0xFFFF || (!v && now - since > 60) ? -1 : v;
+}
+int practice_distance(void) {
+    const auto at = [](uint32_t a) { const uint32_t v = hw_read32(a); float f; memcpy(&f, &v, 4); return f == f && f > -1e5f && f < 1e5f ? f : 0; };
+    if (!g_game) return (int)at(0x8003DCD4u);
+    const float x = at(0x80200DB0u) - at(0x80200DA0u), z = at(0x80200DB8u) - at(0x80200DA8u);
+    return (int)sqrtf(x * x + z * z);
 }
 // Which way is forward: each game has a word that is 1 while player 1 looks right.
 int practice_facing(void) {

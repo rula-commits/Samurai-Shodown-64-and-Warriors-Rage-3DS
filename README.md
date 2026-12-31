@@ -57,20 +57,26 @@ sudo apt install git build-essential cmake python3 python3-pil gcc-arm-none-eabi
 | C, kick and throw | B |
 | D, step (hold to run) | A |
 | C+D, combination starter | ZR, or B+A |
+| B+C, for super moves | R, or X+B |
+| A+B+C, rage explosion | L, or Y+X+B |
 | Menu, which also pauses | SELECT |
 
-In the move list, tap a section or a move with a triangle to open or close it. Drag to scroll. L and R jump between sections.
+In the move list, tap a section or a move with a triangle to open or close it. Drag to scroll.
 
 "Change game, play or practice" in the menu goes back to the picker.
+
+Every button can be changed in the menu.
 
 ## Practice
 
 Pick a game, then "Practice". Choose your fighter, then the opponent, who only stands there. The clock stands still and health
 refills. The bottom screen shows one move, and its inputs light up as you enter them. Enter it once and the next move comes up.
 
-- Next, Back (or R and L): another move. List: tap any move to practice it. Show me: the program does the move once.
+- Moves in several parts: "Wait..." and "Now!" say when to begin the next part. "Correct!" comes when the game itself does the
+  move, and otherwise a hint says whether to be a little later, a little sooner, or closer.
+- Next, Back: another move. List: tap any move to practice it. Show me: the program walks up if it has to and does the move once.
 - Moves that need the rage gauge get it filled.
-- "Correct!" means the command was entered in order and in time. It does not mean that the move hit.
+- For all other moves, "Correct!" means the command was entered in order and in time. It does not mean that the move hit.
 - Left out: moves that need the opponent to attack, crouch, turn around, or lie down.
 - "Change fighter" in the menu starts practice again.
 
@@ -84,6 +90,7 @@ refills. The bottom screen shows one move, and its inputs light up as you enter 
   They run on the console, clock for clock like the originals.
 - **3D:** `port/gpu3d*.cpp` turns each model into triangles once, then only sends where things are.
 - **2D:** `port/gpu2d.cpp` keeps the pieces on screen in two shared textures. `port/art2d.cpp` packs 64 MB of art into about 23 MB.
+- **Follow-up timing:** `port/follow_ups.h` was measured by trying each follow-up with many different waits in the two games.
 - **Practice:** `port/practice.cpp` starts a two-player fight and holds player 2 still. `port/drills.cpp` builds the moves from the
   list and checks what you press. The addresses come from Sixty-Four Samurai's notes.
 - **Checks:** a file named `test.txt` in `3ds/ss64` starts a fixed test fight (put a `2` in it for Warriors Rage). It compares memory and every sound sample with

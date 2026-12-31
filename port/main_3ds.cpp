@@ -36,7 +36,7 @@ extern const char* g_art_cache;
 u32 __ctru_linear_heap_size = 90 * 1024 * 1024;  // packed art and programs, main RAM, 3D textures
 u32 __stacksize__ = 1024 * 1024;
 
-#define VERSION "2.3"
+#define VERSION "2.4"
 #define SS_DIR "sdmc:/3ds/ss64"
 #define END_FRAME 4200
 #define MEMORY_CHECK 0x9816B7D11F3090DEull      // what the PC version has after the same 4200 frames
@@ -213,10 +213,7 @@ static void list_input(void) {
         if (id != now) { now = id; any = moves_choose(id); s_redraw = true; }
     }
     if (!any) return;
-    const u32 keys = hidKeysDown() | hidKeysDownRepeat(), held = hidKeysHeld();
-    u32 taken = 0; for (int a = 0; a < ACT_COUNT; a++) taken |= k_pad[g_set.key[a]].mask;      // (used in the fight itself)
-    if (keys & ~taken & KEY_R) { moves_section(1); s_redraw = true; }
-    if (keys & ~taken & KEY_L) { moves_section(-1); s_redraw = true; }
+    const u32 held = hidKeysHeld();
     static int last_y = -1, last_x, travelled;          // a touch that hardly moves is a tap
     if (s_lift) { if (!(held & KEY_TOUCH)) s_lift = false; last_y = -1; }
     else if (held & KEY_TOUCH) {                        // drag with the stylus
@@ -263,9 +260,6 @@ static void practice_bottom(bool touched, touchPosition t) {
         if (r) s_redraw = true;
         if (r == PT_LIST) { s_pick_list = s_lift = true; g_moves_hint = "tap a move to practise it"; g_moves_corner = "BACK"; }
     }
-    u32 taken = 0; for (int a = 0; a < ACT_COUNT; a++) taken |= k_pad[g_set.key[a]].mask;
-    const u32 keys = hidKeysDown() & ~taken;
-    if (keys & (KEY_L | KEY_R)) { g_practice_show = nullptr; drills_step(keys & KEY_R ? 1 : -1); s_redraw = true; }
 }
 // ---- saving: the arcade's own save memory (scores, records, operator settings) and our settings --------
 #define SAVE_FILE (g_game ? SS_DIR "/save2.bin" : SS_DIR "/save.bin")
@@ -316,7 +310,7 @@ void fe_read_host(bool p[2][10], bool*, bool*) {
     if (s_coin) { s_coin--; p[0][9] = s_coin > 4; }
     if (s_mute) { if (k) return; s_mute = false; }
     p[0][0] = k & KEY_UP; p[0][1] = k & KEY_DOWN; p[0][2] = k & KEY_LEFT; p[0][3] = k & KEY_RIGHT; p[0][8] = k & KEY_START;
-    static const u8 what[ACT_COUNT] = {1, 2, 4, 8, 3, 12};         // which of the arcade's A B C D each one presses
+    static const u8 what[ACT_COUNT] = {1, 2, 4, 8, 3, 12, 6, 7};         // which of the arcade's A B C D each one presses
     for (int a = 0; a < ACT_COUNT; a++) if (k & k_pad[g_set.key[a]].mask) for (int b = 0; b < 4; b++) if (what[a] >> b & 1) p[0][4 + b] = true;
     if (s_test && (k & KEY_SELECT)) p[0][9] = true;
 }
