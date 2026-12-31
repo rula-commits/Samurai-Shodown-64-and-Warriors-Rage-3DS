@@ -12,6 +12,8 @@ void practice_input(bool p[2][10]);             // once per refresh, on what goe
 bool practice_rush(void);                       // nothing to see yet: run as fast as possible
 extern void (*g_practice_show)(bool me[10]);    // the program shows a move: it holds the controls (nullptr: the player does)
 void practice_read(int* stick, int* buttons);   // once per refresh: player 1's stick as on a number pad, turned so that 6 is forward
+int practice_move(void);                        // the game's own number of what player 1 is doing, -1: free to move
+int practice_distance(void);                    // between the two
 int practice_facing(void);
 int list_for_player1(void);                     // the number of player 1's fighter in the move list (in a fight only)
 extern int g_practice_hits;                     // blows that hurt somebody                      // +1: forward is right, -1: forward is left

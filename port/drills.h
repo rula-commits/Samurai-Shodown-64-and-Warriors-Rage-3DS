@@ -21,5 +21,9 @@ int drills_of_entry(int entry);                         // -1: that one has no c
 // True when the screen has to be drawn again
 bool drills_input(int stick, int buttons);
 std::vector<PastInput> drills_example(int way, int gap);   // the inputs of the move on show, one for each refresh; way: which "or"; gap: between two presses
+extern int g_drill_move;                                // set before drills_input: the game's own number of what player 1 is doing, -1: free
+enum { CUE_NONE, CUE_WAIT, CUE_NOW, CUE_LATER, CUE_SOONER, CUE_CLOSER };
+int drills_cue(void);                                   // for a follow-up: when to begin it, or what was wrong with the last try
+bool drills_near(void);                                 // the move on show needs the opponent within reach
 void drills_progress(int* part, Lit* lit);              // how far the best try is
 extern std::vector<PastInput> g_past;                   // the last inputs, oldest first

@@ -1,8 +1,9 @@
 #include "drills.h"
+#include "follow_ups.h"
 #include "moves_screen.h"
 #include <algorithm>
 #include <cstring>
-std::vector<Drill> g_drills; int g_drill = 0, g_drill_done = 0; std::vector<PastInput> g_past;
+std::vector<Drill> g_drills; int g_drill = 0, g_drill_done = 0; std::vector<PastInput> g_past; int g_drill_move = -1;
 namespace {
 // ---- reading a command ----------------------------------------------------------------------------------------------
 struct Step {
@@ -95,11 +96,16 @@ bool plain(const char* n) { return !strncmp(n, "Continue", 8) || !strcmp(n, "Min
 
 // ---- the check ------------------------------------------------------------------------------------------------------
 std::vector<Part> s_parts;
-struct Try { int part, line, step, count; int t; Lit lit; int held; };      // (all of its steps so far are done; t: when the last was)
+struct Try { int part, line, step, count; int t; Lit lit; int held; int wait; };      // (all of its steps so far are done; t: when the last was)
 std::vector<Try> s_tries;
 struct Way { char d; int from, to; };                     // the stick's past
 std::vector<Way> s_way;
 int s_now, s_group, s_group_t, s_buttons, s_stick; bool s_combo;
+// Follow-ups the game was watched doing (port/follow_ups.h): these count when the game does them, not when the buttons look right
+std::vector<const FollowUp*> s_follow; int s_list, s_got, s_move, s_free, s_cue, s_hint, s_hint_t, s_tried_t, s_tried_wait; bool s_tried, s_tried_free;
+const FollowUp* follow(int part) { return part > 0 && part < (int)s_follow.size() ? s_follow[part] : nullptr; }
+bool quiet() { return s_list < 0x40; }                                       // the first game says "free" during a throw
+bool gives(const FollowUp* f, int move) { for (int n : f->moves) if (n > 0 && n == move) return true; return false; }
 Try s_best; bool s_have_best; int s_done_part; Lit s_done_lit;
 void light(Lit& l, int at) { if (at < 128) l.w[at >> 6] |= 1ull << (at & 63); }
 bool diagonal(char d) { return d == '1' || d == '3' || d == '7' || d == '9'; }
@@ -125,27 +131,29 @@ const Line& line_of(const Try& t) { return s_parts[t.part][t.line]; }
 void begin(std::vector<Try>& to, int part, const Try* from) {               // the first step of every line of a part
     while (part < (int)s_parts.size() && s_parts[part].empty()) part++;
     if (part >= (int)s_parts.size()) return;
-    for (int l = 0; l < (int)s_parts[part].size(); l++) to.push_back({part, l, 0, 0, from ? from->t : -9999, {}, from ? from->held : 0});
+    for (int l = 0; l < (int)s_parts[part].size(); l++) to.push_back({part, l, 0, 0, from ? from->t : -9999, {}, from ? from->held : 0, 0});
 }
 bool done_step(Try t, std::vector<Try>& to) {                               // true: that was the last one
     const Step& s = line_of(t)[t.step];
     if (++t.count < s.times) { t.t = s_now; to.push_back(t); return false; }
     for (int a : s.way_at) light(t.lit, a);
     for (int a : s.button_at) light(t.lit, a);
+    if (!t.step) t.wait = s_now - t.t - 5 - 4 * (int)s.way.size() - 10 * (s.times - 1);            // how long the stick and buttons were left alone before it
     t.count = 0; t.t = s_now; if (s.buttons) t.held = s.buttons;
     if (++t.step < (int)line_of(t).size()) { to.push_back(t); return false; }
     int next = t.part + 1; while (next < (int)s_parts.size() && s_parts[next].empty()) next++;
+    if (next >= (int)s_parts.size() && follow(t.part)) { s_tried = true; s_tried_t = s_now; s_tried_wait = t.wait; s_tried_free = g_drill_move < 0; s_cue = -1; return false; }
     if (next >= (int)s_parts.size()) { s_done_part = t.part; s_done_lit = t.lit; return true; }
     begin(to, next, &t);
     return false;
 }
 int score(const Try& t) { return t.part * 1000 + t.step * 50 + t.count; }
 bool jumped() { for (const Way& w : s_way) if (w.d >= '7' && w.to >= s_now - 75) return true; return false; }
-void restart_tries() { s_tries.clear(); begin(s_tries, 0, nullptr); s_have_best = false; s_group = 0; }
+void restart_tries() { s_got = s_cue = s_hint = 0; s_tried = false; s_tries.clear(); begin(s_tries, 0, nullptr); s_have_best = false; s_group = 0; }
 } // namespace
 
 bool drills_choose(int id) {
-    g_drills.clear(); g_drill = 0; g_past.clear();
+    g_drills.clear(); g_drill = 0; g_past.clear(); s_list = id;
     MovesEntry e; const char* section = ""; bool use = false, combo = false;
     struct Up { MovesEntry e; bool usable; }; std::vector<Up> path;
     for (int i = 0; moves_entry(id, i, &e); i++) {
@@ -169,6 +177,7 @@ bool drills_choose(int id) {
         Drill d{i, section, e.name, e.note, {}, false, true, combo};
         if (whole) d.parts.push_back({e.in});
         else for (const Up& u : path) if (*u.e.in && !read_part(u.e.in).empty()) d.parts.push_back({u.e.in});
+        if (has(e.in, "(grab)")) d.parts.insert(d.parts.begin(), {"6+C"});        // "During a grab": the grab first
         for (const DrillPart& p : d.parts) d.rage |= needs_rage(p.in);
         if (has(e.note, "rage gauge") || has(e.in, "(awakened)")) d.rage = true;
         for (const Up& u : path) if (has(u.e.in, "(awakened)")) d.rage = true;
@@ -187,7 +196,14 @@ bool drills_choose(int id) {
 void drills_go(int n) {
     if (n < 0 || n >= (int)g_drills.size()) return;
     g_drill = n; g_drill_done = 0; s_parts.clear(); s_combo = g_drills[n].combo;
-    for (const DrillPart& p : g_drills[n].parts) s_parts.push_back(read_part(p.in));
+    const std::vector<DrillPart>& all = g_drills[n].parts;
+    for (const DrillPart& p : all) s_parts.push_back(read_part(p.in));
+    s_follow.assign(all.size(), nullptr);
+    if (!s_combo) for (const Drill& d : g_drills) {                            // each part: the entry that ends with it
+        const size_t k = d.parts.size(); if (k < 2 || k > all.size() || d.combo) continue;
+        bool same = true; for (size_t i = 0; i < k; i++) same &= !strcmp(d.parts[i].in, all[i].in);
+        if (same) for (const FollowUp& f : k_follow_ups) if (f.list == s_list && f.entry == d.entry) s_follow[k - 1] = &f;
+    }
     restart_tries();
 }
 void drills_step(int by) {
@@ -215,11 +231,21 @@ bool drills_input(int stick, int buttons) {
     if (g_drill_done) { if (!--g_drill_done) { drills_step(1); return true; } return changed; }
 
     std::vector<Try> next; bool finished = false;
+    if (g_drill_move != s_move) {
+        if (g_drill_move >= 0) for (int p = 1; p < (int)s_follow.size(); p++) if (follow(p) && gives(follow(p), g_drill_move) && (!follow(p - 1) || s_got >= p - 1)) {
+            s_got = p;
+            if (p + 1 == (int)s_follow.size()) { finished = true; s_done_part = p; }
+            else { bool there = false; for (const Try& t : s_tries) there |= t.part > p; if (!there) { Try f{}; f.t = s_now; begin(s_tries, p + 1, &f); } }
+            break;
+        }
+        s_move = g_drill_move;
+    }
+    s_free = g_drill_move < 0 ? s_free + 1 : 0; if (s_free > (quiet() ? 300 : 130)) s_got = 0;
     auto look = [&](const std::vector<Try>& from) {
         for (const Try& t : from) {
             const Step& s = line_of(t)[t.step];
             const bool first = t.part == 0 && t.step == 0 && !t.count;
-            const int limit = t.step || t.count ? (s_combo ? 70 : 90) : 110;       // time for the next step
+            const int limit = t.step || t.count ? (s_combo ? 70 : 90) : follow(t.part) ? follow(t.part)->to + 100 : !s_combo && g_drill_move >= 0 ? 600 : 110;       // time for the next step (what comes before may take long)
             if (!first && s_now - t.t > limit + (s.way.size() > 1 ? 30 : 0)) continue;
             bool hit = false, lost = false;
             const int since = first ? -9999 : t.t - 6;
@@ -242,9 +268,9 @@ bool drills_input(int stick, int buttons) {
     };
     look(s_tries);
     std::vector<Try> keep; begin(keep, 0, nullptr);                            // a new try can always begin
-    for (const Try& t : next) if (t.part || t.step || t.count || t.held == -1) { bool same = false; for (const Try& k : keep) if (k.part == t.part && k.line == t.line && k.step == t.step && k.count == t.count && k.held == t.held) same = true; if (!same) keep.push_back(t); }
+    for (const Try& t : next) if (t.part || t.step || t.count || t.held == -1) { bool same = false; for (Try& k : keep) if (k.part == t.part && k.line == t.line && k.step == t.step && k.count == t.count && k.held == t.held) { same = true; if (t.t > k.t) k = t; } if (!same) keep.push_back(t); }
     s_tries.swap(keep);
-    if (finished) { g_drill_done = 75; return true; }
+    if (finished) { g_drill_done = 75; s_cue = s_hint = 0; s_tried = false; return true; }
     // the one that is furthest, with the arrows of its next step
     const Try* b = nullptr; int bs = -1; Lit bl = {};
     for (const Try& t : s_tries) {
@@ -254,19 +280,51 @@ bool drills_input(int stick, int buttons) {
         if (v > bs) { bs = v; b = &t; bl = t.lit; for (int i = 0; i < w && i < (int)s.way_at.size(); i++) light(bl, s.way_at[i]); if (t.held == -1) for (int a : s.button_at) light(bl, a); }
     }
     if (b && (!s_have_best || s_best.part != b->part || memcmp(&s_best.lit, &bl, sizeof bl))) { changed = true; s_best = *b; s_best.lit = bl; s_have_best = true; }
+    // a follow-up: when, and what was wrong
+    int cue = CUE_NONE;
+    if (b) if (const FollowUp* f = follow(b->part)) if (!b->step && !b->count && (g_drill_move >= 0 || quiet())) {
+        const int w = s_now - b->t - 2 + 10;                                   // (10: it takes that long to react)
+        cue = w < f->from ? CUE_WAIT : w <= f->to ? CUE_NOW : CUE_NONE;
+        if (s_tried && b->t < s_tried_t) cue = CUE_NONE; else if (cue) s_hint = 0;
+    }
+    if (s_tried && s_now - s_tried_t > (quiet() ? 130 : 30) && g_drill_move < 0) {              // (the game may keep it for a while)
+        const FollowUp* f = s_follow.back(); s_tried = false; s_hint_t = s_now;
+        int ways = 0, known = 0; for (const Line& l : s_parts.back()) ways += !l.empty(); for (int m : f->moves) known += m > 0;
+        if (known < ways && !s_tried_free && s_tried_wait >= f->from && s_tried_wait <= f->to) {   // at the right time: one of its other ways, without a number here
+            g_drill_done = 75; s_done_part = (int)s_parts.size() - 1; s_cue = s_hint = 0; return true;
+        }
+        s_hint = s_tried_wait < f->from ? (s_tried_free && !quiet() ? CUE_CLOSER : CUE_LATER) : s_tried_wait > f->to ? CUE_SOONER : s_tried_free ? CUE_CLOSER : CUE_NONE;
+
+        for (size_t i = s_tries.size(); i--;) if (s_tries[i].part > 0 && s_tries[i].t < s_tried_t) s_tries.erase(s_tries.begin() + i);
+    }
+    if (s_hint && s_now - s_hint_t > 150) s_hint = 0;
+    if (s_hint) cue = s_hint;
+    if (cue != s_cue) { s_cue = cue; changed = true; }
     return changed;
+}
+int drills_cue(void) { return g_drill_done ? 0 : s_cue; }
+bool drills_near(void) {
+    if (g_drills.empty()) return false;
+    const Drill& d = g_drills[g_drill]; if (has(d.parts[0].in, "(AIR)")) return false;
+    if (d.parts.size() > 1 || has(d.parts[0].in, "(CLOSE)")) return true;
+    for (const Line& l : s_parts[0]) if (!l.empty() && l.back().buttons == 4) return true;       // kicks and throws
+    return false;
 }
 std::vector<PastInput> drills_example(int way, int gap) {
     std::vector<PastInput> r; int held = 0, last = 0;
     auto put = [&](int d, int b, int n) { while (n--) r.push_back({(uint8_t)d, (uint8_t)b}); };
     put(5, 0, 8);
-    for (const Part& p : s_parts) if (!p.empty()) {
-        const Line& l = p[way % p.size()];
+    const auto later = [](int n) { while (++n < (int)s_follow.size()) if (follow(n)) return true; return false; };      // (the test left 40 there)
+    int part = -1;
+    for (const Part& p : s_parts) { part++; if (p.empty()) continue;
+        const Line& l = p[way % p.size()]; const FollowUp* f = follow(part); bool begins = part > 0;
         for (const Step& s : l) {
             if (s.keep) { held = last; if (r.size() > 12) for (size_t i = r.size() - 12; i < r.size(); i++) r[i].buttons |= held; put(5, held, 30); held = 0; continue; }
             if (s.release) { put(5, 0, 6); held = 0; continue; }
             if (s.any_way) { put(5, 0, 6); put(6, 0, 6); put(5, 0, 4); continue; }
-            if (r.size() > 10) put(5, held, gap);
+            if (r.size() > 10) put(5, held, f ? f->wait : begins && later(part) ? 40 : !begins && !s_combo && part > 0 && l.size() > 2 && s.way.empty() ? 6 : gap);     // (long rows of buttons: quickly)
+            begins = false;
+            f = nullptr;
             if (s.air) { put(9, 0, 6); put(5, 0, 14); }
             int d = 5;
             for (size_t i = 0; i < s.way.size(); i++) { if (s.way[i] - '0' == d && d != 5) put(5, held, 3); d = s.way[i] - '0'; put(d, held, 4); }
@@ -279,5 +337,6 @@ std::vector<PastInput> drills_example(int way, int gap) {
 }
 void drills_progress(int* part, Lit* lit) {
     if (g_drill_done) { *part = (int)s_parts.size(); *lit = s_done_lit; return; }
+    if (s_tried) { *part = (int)s_parts.size(); *lit = {}; return; }             // all pressed: the game's answer is still to come
     *part = s_have_best ? s_best.part : 0; *lit = s_have_best ? s_best.lit : Lit{};
 }

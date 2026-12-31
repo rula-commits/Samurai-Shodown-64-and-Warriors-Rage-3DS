@@ -1,7 +1,7 @@
 // The options menu on the bottom screen. The game stands still while it is open.
 #pragma once
 #include <stdint.h>
-enum { ACT_LIGHT, ACT_MEDIUM, ACT_KICK, ACT_STEP, ACT_STRONG, ACT_STARTER, ACT_COUNT };
+enum { ACT_LIGHT, ACT_MEDIUM, ACT_KICK, ACT_STEP, ACT_STRONG, ACT_STARTER, ACT_MEDKICK, ACT_RAGE, ACT_COUNT };
 struct Settings { uint8_t key[ACT_COUNT]; bool speed, japanese; };      // key: which of k_pad
 extern Settings g_set;
 struct PadKey { const char* name; uint32_t mask; };                     // mask: libctru's KEY_ values

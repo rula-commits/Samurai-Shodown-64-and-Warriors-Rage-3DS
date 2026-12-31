@@ -167,20 +167,11 @@ bool moves_tap(int x, int y) {
     }
     return false;
 }
-void moves_section(int step) {                                            // opens it, if it is closed
-    int to = -1;
-    if (step > 0) { for (const Row& r : s_rows) if (!r.e->move && r.y > s_scroll) { to = r.item; break; } }
-    else for (size_t i = s_rows.size(); i--;) if (!s_rows[i].e->move && s_rows[i].y < s_scroll) { to = s_rows[i].item; break; }
-    if (to < 0) return;
-    s_items[to].open = true; lay_out();
-    for (const Row& r : s_rows) if (r.item == to) s_scroll = r.y;
-    clamp();
-}
 void moves_status(const char* status) {
     s_clip0 = 0; s_clip1 = MOVES_H;
     box(0, BOTTOM + 2, MENU_BTN_X, MOVES_H, 0, 0, 0);
     if (status && *status) text(1, LEFT, BOTTOM + 1, status, 0x35d07a);
-    else text(1, LEFT, BOTTOM + 1, g_moves_hint ? g_moves_hint : s_list ? "tap: open   drag: scroll   L R" : "SELECT: menu", 0x9a9aa8);
+    else text(1, LEFT, BOTTOM + 1, g_moves_hint ? g_moves_hint : s_list ? "tap: open   drag: scroll" : "SELECT: menu", 0x9a9aa8);
 }
 void ui_clear(void) { memset(g_moves_px, 0, sizeof g_moves_px); s_clip0 = 0; s_clip1 = MOVES_H; }
 void ui_box(int x0, int y0, int x1, int y1, uint32_t c) { box(x0, y0, x1, y1, c >> 16, c >> 8 & 255, c & 255); }

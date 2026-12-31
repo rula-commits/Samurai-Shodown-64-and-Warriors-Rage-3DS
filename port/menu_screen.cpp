@@ -9,21 +9,28 @@ Settings g_set;
 // libctru's bits (3ds/services/hid.h)
 constexpr uint32_t A = 1, B = 1 << 1, SEL = 1 << 2, STA = 1 << 3, RI = 1 << 4 | 1 << 28, LE = 1 << 5 | 1 << 29, UP_ = 1 << 6 | 1 << 30, DN = 1 << 7 | 1u << 31;
 const PadKey k_pad[PAD_KEYS] = {{"Y", 1 << 11}, {"X", 1 << 10}, {"B", B}, {"A", A}, {"L", 1 << 9}, {"R", 1 << 8}, {"ZL", 1 << 14}, {"ZR", 1 << 15}};
-static const char* const k_act[ACT_COUNT] = {"Light slash", "Medium slash", "Kick, throw", "Step (hold: run)", "Strong slash", "Combination starter"};
-static const char* const k_word[ACT_COUNT] = {"light", "medium", "kick", "step", "strong", "starter"};
-void settings_default(void) { g_set = {{0, 1, 2, 3, 6, 7}, false, false}; }
+static const char* const k_act[ACT_COUNT] = {"Light slash", "Medium slash", "Kick, throw", "Step (hold: run)", "Strong slash", "Combination starter", "Super (medium + kick)", "Rage explosion"};
+static const char* const k_word[ACT_COUNT] = {"light", "medium", "kick", "step", "strong", "starter", "super", "rage"};
+void settings_default(void) { g_set = {{0, 1, 2, 3, 6, 7, 5, 4}, false, false}; }
 void settings_apply(void) { for (int i = 0; i < 4; i++) g_moves_key[i] = k_pad[g_set.key[i]].name; }
 bool settings_load(const char* file) {
     settings_default();
     FILE* f = fopen(file, "rb");
     if (f) {
-        char line[64], word[32], val[16];
+        char line[64], word[32], val[16]; bool seen[ACT_COUNT] = {};
         while (fgets(line, sizeof line, f)) if (sscanf(line, "%31[^=]=%15s", word, val) == 2) {
-            for (int a = 0; a < ACT_COUNT; a++) if (!strcmp(word, k_word[a])) for (int k = 0; k < PAD_KEYS; k++) if (!strcmp(val, k_pad[k].name)) g_set.key[a] = (uint8_t)k;
+            for (int a = 0; a < ACT_COUNT; a++) if (!strcmp(word, k_word[a])) for (int k = 0; k < PAD_KEYS; k++) if (!strcmp(val, k_pad[k].name)) { g_set.key[a] = (uint8_t)k; seen[a] = true; }
             if (!strcmp(word, "speed")) g_set.speed = atoi(val);
             if (!strcmp(word, "japanese")) g_set.japanese = atoi(val);
         }
         fclose(f);
+        // an action that the file does not know yet (written by an older version): its usual button, or else one that is
+        // still free, so that the player's own choices stay
+        const auto free_key = [&](int k) { for (int a = 0; a < ACT_COUNT; a++) if (seen[a] && g_set.key[a] == k) return false; return true; };
+        for (int a = 0; a < ACT_COUNT; a++) if (!seen[a]) {
+            for (int k = 0; !free_key(g_set.key[a]) && k < PAD_KEYS; k++) g_set.key[a] = (uint8_t)k;
+            seen[a] = true;
+        }
     }
     // two actions on one button (an edited file): start from the usual buttons
     for (int a = 0; a < ACT_COUNT; a++) for (int b = 0; b < a; b++) if (g_set.key[a] == g_set.key[b]) { const Settings s = g_set; settings_default(); g_set.speed = s.speed; g_set.japanese = s.japanese; }
@@ -54,7 +61,7 @@ constexpr int OPTS = sizeof k_opt / sizeof *k_opt;
 enum { M_LANG, M_SPEED, M_COIN, M_RESUME, M_SWITCH, M_QUIT, MORE };
 int rows() { return s_page == P_BUTTONS ? ACT_COUNT + 1 : s_page == P_GAME ? OPTS : MORE; }
 bool ready() { return s_game.get(GOPT_DIFFICULTY) >= 0; }
-constexpr int ROW0 = 30, ROW = 26;
+constexpr int ROW0 = 27, ROW = 22;
 void give(int act, int key) { for (uint8_t& k : g_set.key) if (k == key) k = g_set.key[act]; g_set.key[act] = (uint8_t)key; settings_apply(); }      // (the two change places)
 int use(int step) {                                                     // the chosen row: step -1, +1, or 0 = pressed
     if (s_page == P_BUTTONS) { if (s_at == ACT_COUNT) { if (!step) { const Settings s = g_set; settings_default(); g_set.speed = s.speed; g_set.japanese = s.japanese; settings_apply(); } } else if (!step) s_wait = s_at; }
@@ -127,7 +134,7 @@ void menu_draw(void) {
             case M_QUIT: name = s_sure && i == s_at ? "Quit? Press again" : "Quit"; if (s_sure && i == s_at) ink = 0xffd23a; break;
         }
         int x = 10;
-        if (pic >= 0) { if (pic < 4) ui_icon(9 + pic, 8, y); else { ui_icon(pic == ACT_STRONG ? 9 : 11, 8, y); ui_icon(pic == ACT_STRONG ? 10 : 12, 27, y); } x = 50; }
+        if (pic >= 0) { if (pic < 4) ui_icon(9 + pic, 8, y); else { const int n = pic == ACT_STRONG || pic == ACT_RAGE ? 9 : pic == ACT_STARTER ? 11 : 10; ui_icon(n, 8, y); ui_icon(n + 1, 27, y); if (pic == ACT_RAGE) ui_icon(11, 46, y); } x = 70; }
         ui_text(0, x, y, name, ink);
         ui_text(0, 308 - ui_text_w(0, v), y, v, vink);
     }

@@ -7,9 +7,18 @@
 #include <cstring>
 static int s_id = -1, s_bar = -1;
 static std::vector<PastInput> s_show; static size_t s_show_at; static int s_show_way;
+static int s_walk, s_walk_best, s_walk_still, s_rest;             // before it: up to the opponent
 static int s_ways_of = -1; static bool s_by_us;
 static void show_input(bool me[10]) {                   // up down left right A B C D
     for (int i = 0; i < 10; i++) me[i] = false;
+    if (s_walk) {
+        if (practice_move() >= 0) { if (++s_walk > 400) s_walk = 0; return; }             // (still busy)
+        const int d = practice_distance();
+        if (d < s_walk_best - 1) { s_walk_best = d; s_walk_still = 0; } else s_walk_still++;
+        if (s_walk_still > 14 || ++s_walk > 260) { s_walk = 0; s_rest = 30; return; }
+        me[practice_facing() > 0 ? 3 : 2] = true; return;
+    }
+    if (s_rest) { s_rest--; return; }                       // (or the steps would count as the beginning of the command)
     if (s_show_at >= s_show.size()) { g_practice_show = nullptr; return; }
     const PastInput p = s_show[s_show_at++]; const int side = practice_facing(), x = ((p.stick - 1) % 3 - 1) * side, y = (p.stick - 1) / 3 - 1;
     me[0] = y > 0; me[1] = y < 0; me[2] = x < 0; me[3] = x > 0;
@@ -19,7 +28,7 @@ void practice_screen_show(void) {
     if (g_drills.empty() || g_drill_done || g_practice_show) return;
     if (s_ways_of != g_drill) { s_ways_of = g_drill; s_show_way = 0; }
     drills_go(g_drill);
-    s_show = drills_example(s_show_way++, g_drills[g_drill].combo ? 12 : 16); s_show_at = 0; g_practice_show = show_input;
+    s_show = drills_example(s_show_way++, g_drills[g_drill].combo ? 12 : 16); s_show_at = 0; s_walk = drills_near(); s_walk_best = 1 << 20; s_walk_still = s_rest = 0; g_practice_show = show_input;
 }
 void practice_screen_fighter(int id) { if (id != s_id) { s_id = id; drills_choose(id); g_practice_show = nullptr; } }
 bool practice_screen_step(void) {
@@ -27,6 +36,7 @@ bool practice_screen_step(void) {
     int stick, buttons; practice_read(&stick, &buttons);
     const bool shown = g_practice_show != nullptr; static bool was, by_us; static int before = -1;
     bool changed = was != shown; was = shown;
+    g_drill_move = practice_move();
     changed |= drills_input(stick, buttons);
     if (g_drill_done && shown) by_us = true;             // (what was shown does not count as done by the player: the same one again)
     if (!g_drill_done || g_drill != before) by_us = false;
@@ -72,10 +82,12 @@ void practice_screen_draw(void) {
     char n[32]; int all; const int at = drills_place(&all); snprintf(n, sizeof n, "%d of %d", at, all);
     ui_text(0, 8, 2, moves_name(s_id), 0xffffff); ui_text(0, 312 - ui_text_w(0, n), 2, n, 0x5ac8eb); ui_rule(20);
     int part; Lit lit; drills_progress(&part, &lit);
-    ui_box(0, 23, MOVES_W, 60, done ? 0x145028 : 0x20101c); ui_box(0, 23, 3, 60, done ? 0x3ce678 : 0xeb3232);
+    const int cue = drills_cue(); const bool green = done || cue == CUE_NOW;
+    ui_box(0, 23, MOVES_W, 60, green ? 0x145028 : 0x20101c); ui_box(0, 23, 3, 60, green ? 0x3ce678 : 0xeb3232);
     const char* sec = !strncmp(d.section, "S.C.S", 5) ? "SAMURAI COMBINATION SYSTEM" : d.section;
-    ui_text(1, 10, 25, sec, done ? 0xb4f0c8 : 0xffb0a0);
-    if (done || shown) { const char* w = shown ? "Watch" : "Correct!"; ui_text(0, 312 - ui_text_w(0, w), 24, w, shown ? 0xffd23a : 0x6effa0); }
+    ui_text(1, 10, 25, sec, green ? 0xb4f0c8 : 0xffb0a0);
+    static const char* const cues[] = {"", "Wait...", "Now!", "A little later", "A little sooner", "Get closer first"};
+    if (done || shown || cue) { const char* w = done ? "Correct!" : cue && (!shown || cue <= CUE_NOW) ? cues[cue] : "Watch"; ui_text(0, 312 - ui_text_w(0, w), 24, w, green ? 0x6effa0 : 0xffd23a); }
     ui_text(0, 10, 40, d.name, 0xffffff);
     // the inputs: what comes first, then each follow-up on a line of its own
     constexpr int Y0 = 65, Y1 = 188;
