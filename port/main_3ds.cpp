@@ -36,7 +36,7 @@ extern const char* g_art_cache;
 u32 __ctru_linear_heap_size = 90 * 1024 * 1024;  // packed art and programs, main RAM, 3D textures
 u32 __stacksize__ = 1024 * 1024;
 
-#define VERSION "2.1"
+#define VERSION "2.3"
 #define SS_DIR "sdmc:/3ds/ss64"
 #define END_FRAME 4200
 #define MEMORY_CHECK 0x9816B7D11F3090DEull      // what the PC version has after the same 4200 frames
@@ -382,6 +382,10 @@ void platform_frame(void) {
             if (log) fprintf(stderr, "[gpu] textures %u (%.1f Mtexel), new %u, redone %u, blocks %u, models %u, linear free %u MB\n", (unsigned)q.textures, q.texbytes / 1048576.0f,
                     (unsigned)q.new_tex, (unsigned)q.retex, (unsigned)q.blocks, (unsigned)q.new_models, (unsigned)(linearSpaceFree() >> 20));
             if (log) fprintf(stderr, "[2d] pictures %u, pieces drawn %u, made %u, no place %u\n", (unsigned)(s_pictures - pics0), (unsigned)g_g2stats.quads, (unsigned)g_g2stats.made, (unsigned)g_g2stats.full);
+            const GFlush& w = g_flush; const float np = w.pictures ? (float)w.pictures : 1;
+            if (log) fprintf(stderr, "[flush] %.0f us a picture, %.1f parts, %.0f KB; everything %u of %u times (everything takes %.0f us, 4 KB %.0f, 1 MB %.0f)\n",
+                    w.us / np, w.parts / np, w.kbytes / np, (unsigned)w.whole, (unsigned)w.pictures, w.all, w.small, w.large);
+            g_flush.us = 0; g_flush.pictures = g_flush.whole = g_flush.parts = g_flush.kbytes = 0;
             const u32 pics = s_pictures - pics0; pics0 = s_pictures; g_g2stats = {};
             if (s_test || g_set.speed) snprintf(s_status, sizeof s_status, "%d%% speed  %u pictures/s", (int)(100 * std::min(1.0f, 33.7f / (block_total / n))), (unsigned)(pics * 29.7f / n + 0.5f));
             if (s_list_on && !s_help && s_status[0] && (!g_practice_on || s_pick_list)) { moves_status(s_status); list_show(); }

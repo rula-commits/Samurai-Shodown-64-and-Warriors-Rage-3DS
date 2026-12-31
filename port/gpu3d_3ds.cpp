@@ -1,6 +1,7 @@
 // gpu3d.h on the 3DS's graphics chip (citro3d).
 #include <3ds.h>
 #include <citro3d.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,8 @@
 float g_gpu_ms;                    // the chip's time for the last picture it finished
 bool g_gpu_on;
 bool g_gpu_dead;
+GFlush g_flush;
+extern "C" { extern u32 __ctru_linear_heap, __ctru_linear_heap_size; }
 namespace {
 constexpr size_t POOL = 3 * 1024 * 1024;
 uint8_t* s_pool; size_t s_pool_used;
@@ -26,6 +29,43 @@ GVert* s_whole;                                           // two triangles that 
 // The 3D slider: the shapes are drawn once, on a clear picture of their own, and then put between the 2D of each eye.
 C3D_RenderTarget *s_right, *s_to3d; C3D_Tex s_flat3d; bool s_stereo;
 u32* s_swizzled[4];
+
+// ---- what the processor wrote and the chip has not been given yet ------------------------------------------
+struct Span { u32 at, end; };
+Span s_wrote[512]; int s_nwrote; bool s_wrote_all = true;      // (all: the first picture, or too many to list)
+void wrote(const void* p, size_t n) {
+    const u32 at = (u32)p, end = at + n;
+    for (int i = s_nwrote - 1; i >= 0 && i >= s_nwrote - 8; i--) if (s_wrote[i].at <= at && s_wrote[i].end >= end) return;
+    if (s_nwrote == 512) { s_wrote_all = true; return; }
+    s_wrote[s_nwrote++] = {at, end};
+}
+float us_since(u64 t0) { return (float)(svcGetSystemTick() - t0) * 1000 / CPU_TICKS_PER_MSEC; }
+// Before a picture. True: everything listed has been written out. False: the end of the picture must write out everything.
+bool hand_over(const G2Frame& g) {
+    int corners = 0;
+    for (const auto* list : {&g.below, &g.over}) for (const G2Batch& b : *list) corners = std::max(corners, b.first + b.count);
+    if (corners) wrote(g.v, corners * sizeof(GVert));
+    for (int a = 0; a < G2_ATLASES; a++) {
+        const int step = a ? 8 : 16, row = G2_ATLAS_W[a] * step * 2;
+        for (uint64_t f = g2_fresh[a]; f; f &= f - 1) wrote((const uint8_t*)s_atlas[a].data + __builtin_ctzll(f) * row, row);
+        g2_fresh[a] = 0;
+    }
+    g_flush.pictures++;
+    const bool all = s_wrote_all; const int n = s_nwrote;
+    s_wrote_all = false; s_nwrote = 0;
+    if (all) { g_flush.whole++; return false; }
+    std::sort(s_wrote, s_wrote + n, [](const Span& a, const Span& b) { return a.at < b.at; });
+    int k = 0; u32 bytes = 0;
+    for (int i = 0; i < n; i++) {                          // (a small gap costs less than one more call)
+        if (k && s_wrote[i].at <= s_wrote[k - 1].end + 4096) s_wrote[k - 1].end = std::max(s_wrote[k - 1].end, s_wrote[i].end);
+        else s_wrote[k++] = s_wrote[i];
+    }
+    for (int i = 0; i < k; i++) bytes += s_wrote[i].end - s_wrote[i].at;
+    if (k * g_flush.small + bytes * (g_flush.large / 1048576) > g_flush.all) { g_flush.whole++; return false; }
+    for (int i = 0; i < k; i++) GSPGPU_FlushDataCache((const void*)s_wrote[i].at, s_wrote[i].end - s_wrote[i].at);
+    g_flush.parts += k; g_flush.kbytes += bytes >> 10;
+    return true;
+}
 
 // position inside an 8x8 tile, in the order the chip reads
 uint8_t s_morton[64];
@@ -75,6 +115,13 @@ static bool chip_ready(void) {
     }
     return true;
 }
+static void measure_flush(void) {
+    void* const p = s_atlas[0].data;
+    u64 t0;
+    memset(p, 0, 1048576); t0 = svcGetSystemTick(); GSPGPU_FlushDataCache((void*)__ctru_linear_heap, __ctru_linear_heap_size); g_flush.all = us_since(t0);
+    memset(p, 0, 1048576); t0 = svcGetSystemTick(); GSPGPU_FlushDataCache(p, 1048576); g_flush.large = us_since(t0);
+    memset(p, 0, 4096); t0 = svcGetSystemTick(); GSPGPU_FlushDataCache(p, 4096); g_flush.small = us_since(t0);
+}
 void gback_mesh_reset(void) { chip_ready(); s_pool_used = 0; }
 void gback_mesh_ready(const void* p, size_t n) { GSPGPU_FlushDataCache(p, n); }
 
@@ -112,8 +159,9 @@ void gback_block(GTexture* t, int bx, int by, const uint8_t* d, int stride, cons
     const bool fresh = !t->chip;
     C3D_Tex* x = chip_texture(t, true);
     if (!x) return;
-    if (fresh) memset(x->data, 0, C3D_TexCalcTotalSize(x->size, x->maxLevel));      // (the end of the picture sends it all from the processor's cache to memory)
+    if (fresh) { const size_t n = C3D_TexCalcTotalSize(x->size, x->maxLevel); memset(x->data, 0, n); wrote(x->data, n); }
     u16* base = (u16*)x->data;
+    if (!fresh) wrote(base + by * 8 * 64 * 64, 8 * 64 * 64 * 2);      // (the whole row of blocks: often more of it follow)
     for (int ty = 0; ty < 8; ty++) for (int tx = 0; tx < 8; tx++) {
         u16* o = base + ((by * 8 + ty) * 64 + bx * 8 + tx) * 64;
         const uint8_t* s = d + (ty * stride + tx) * 8;
@@ -131,6 +179,7 @@ void gback_block(GTexture* t, int bx, int by, const uint8_t* d, int stride, cons
             u16* o = small + ((by * n / 2 + ty / 2) * (w / 2) + bx * n / 2 + tx / 2) * 64 + ((ty & 1) * 2 + (tx & 1)) * 16;
             for (int i = 0; i < 16; i++) o[i] = four(s + i * 4);
         }
+        if (!fresh) wrote(small + by * n / 2 * (w / 2) * 64, n / 2 * (w / 2) * 64 * 2);
         base = small;
     }
 }
@@ -156,6 +205,17 @@ void gback_texture_free(GTexture* t) { if (C3D_Tex* x = (C3D_Tex*)t->chip) { C3D
 
 uint16_t* g2back_atlas(int i) { return (uint16_t*)s_atlas[i].data; }
 GVert* g2back_verts(void) { s_verts_now ^= 1; return s_verts2d[s_verts_now]; }
+// Two pictures that are never drawn at the same time share a depth buffer. The chip is quicker when a picture and its
+// depth are in different halves of its memory; citro3d puts each new one where more is free, so the order here matters:
+//   first half: the 2D pictures, the 3D's depth      second half: the 2D's depth, the screens, the 3D's own picture
+static bool start_flat2d(int i) {
+    if (!C3D_TexInitVRAM(&s_flat2d[i], 512, 512, GPU_RGBA8)) return false;
+    C3D_TexSetFilter(&s_flat2d[i], GPU_LINEAR, GPU_LINEAR);
+    s_to2d[i] = i ? C3D_RenderTargetCreateFromTex(&s_flat2d[i], GPU_TEXFACE_2D, 0, (C3D_DEPTHTYPE){-1}) : C3D_RenderTargetCreateFromTex(&s_flat2d[i], GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
+    // (who is in front is marked the same way in both, so the second may find the first one's marks)
+    if (i && s_to2d[1]) C3D_FrameBufDepth(&s_to2d[1]->frameBuf, s_to2d[0]->frameBuf.depthBuf, GPU_RB_DEPTH16);
+    return s_to2d[i];
+}
 static bool start_2d(void) {
     for (int i = 0; i < G2_ATLASES; i++) {
         if (!C3D_TexInit(&s_atlas[i], G2_ATLAS_W[i], G2_ATLAS_H[i], GPU_RGBA5551)) return false;
@@ -163,9 +223,6 @@ static bool start_2d(void) {
         C3D_TexSetFilter(&s_atlas[i], GPU_NEAREST, GPU_NEAREST);
     }
     for (int i = 0; i < 2; i++) {
-        if (!C3D_TexInitVRAM(&s_flat2d[i], 512, 512, GPU_RGBA8)) return false;
-        C3D_TexSetFilter(&s_flat2d[i], GPU_LINEAR, GPU_LINEAR);
-        if (!(s_to2d[i] = C3D_RenderTargetCreateFromTex(&s_flat2d[i], GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16))) return false;
         if (!(s_verts2d[i] = (GVert*)linearMemAlign(G2_MAXQUADS * 6 * sizeof(GVert), 0x80))) return false;
     }
     if (!(s_whole = (GVert*)linearMemAlign(12 * sizeof(GVert), 0x80))) return false;
@@ -182,13 +239,20 @@ bool gpu3d_start(void) {
     for (int i = 0; i < 64; i++) s_morton[i] = (i & 1) | (i & 8) >> 2 | (i & 2) << 1 | (i & 16) >> 1 | (i & 4) << 2 | (i & 32);
     s_pool = (uint8_t*)linearMemAlign(POOL, 0x80);
     if (!s_pool || !C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return false;
-    s_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (!s_target || !start_2d()) return false;
+    if (!start_flat2d(0)) return false;
+    s_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, (C3D_DEPTHTYPE){-1});
+    void* deep = vramAllocAt(256 * 512 * 4, VRAM_ALLOC_A);     // for the 3D: on the screen, or on its own picture
+    if (!deep) deep = vramAlloc(256 * 512 * 4);
+    if (!s_target || !deep) return false;
+    C3D_FrameBufDepth(&s_target->frameBuf, deep, GPU_RB_DEPTH24_STENCIL8);
     s_right = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, (C3D_DEPTHTYPE){-1});
     if (s_right && C3D_TexInitVRAM(&s_flat3d, 256, 512, GPU_RGBA8)) {
         C3D_TexSetFilter(&s_flat3d, GPU_NEAREST, GPU_NEAREST);
-        s_to3d = C3D_RenderTargetCreateFromTex(&s_flat3d, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+        s_to3d = C3D_RenderTargetCreateFromTex(&s_flat3d, GPU_TEXFACE_2D, 0, (C3D_DEPTHTYPE){-1});
+        if (s_to3d) C3D_FrameBufDepth(&s_to3d->frameBuf, deep, GPU_RB_DEPTH24_STENCIL8);
     }
+    if (!start_flat2d(1) || !start_2d()) return false;
+    measure_flush();
     if (!s_to3d) fprintf(stderr, "[depth] no room for a second eye\n");
     s_dvlb = DVLB_ParseFile((u32*)model_shbin, model_shbin_len);
     shaderProgramInit(&s_prog);
@@ -389,6 +453,10 @@ void gback_draw(const GFrame& f, const G2Frame& g) {
     if (!chip_ready()) return;
     if (!g_gpu_on && !s_checking) screen_on();
     if (!C3D_FrameBegin(0)) return;
+    const u64 t0 = svcGetSystemTick();
+    if (s_checking) s_wrote_all = true;
+    const u8 flush = hand_over(g) ? GX_CMDLIST_FLUSH : 0;
+    float took = us_since(t0);
     g_gpu_ms = C3D_GetDrawingTime();
     const bool behind = g.on && !g.below.empty(), before = g.on && !g.over.empty();
     if (s_checking) g2_eyes = f.draws.empty() ? 0 : 1;      // (both ways are tried before the game starts)
@@ -411,7 +479,7 @@ void gback_draw(const GFrame& f, const G2Frame& g) {
     }
     for (int eye = stereo ? -1 : 0; eye <= 1; eye += 2) {      // left, right; or one for both
         C3D_RenderTarget* to = eye > 0 ? s_right : s_target;
-        if (eye > 0) C3D_FrameSplit(0);                    // what is drawn so far first: a clear does not wait for it by itself
+        if (eye > 0) C3D_FrameSplit(flush);                    // what is drawn so far first: a clear does not wait for it by itself
         C3D_RenderTargetClear(to, stereo ? C3D_CLEAR_COLOR : C3D_CLEAR_ALL, g.fill << 8 | 0xff, 0);
         if (behind) C3D_RenderTargetClear(s_to2d[0], C3D_CLEAR_ALL, g.fill << 8 | 0xff, 0);
         if (before) C3D_RenderTargetClear(s_to2d[1], C3D_CLEAR_ALL, 0, 0);
@@ -425,7 +493,9 @@ void gback_draw(const GFrame& f, const G2Frame& g) {
         if (before) lay_2d(1);
         if (!eye) break;
     }
-    C3D_FrameEnd(0);
+    const u64 t1 = svcGetSystemTick();
+    C3D_FrameEnd(flush);
+    took += us_since(t1); g_flush.us += took;
     if (!s_checking) g2_eyes = s_to3d ? osGet3DSliderState() : 0;      // for the next picture
 }
 
@@ -472,6 +542,6 @@ int gpu3d_check(void (*step)(int, bool)) {
         }
     }
     if (!g_gpu_dead) { memset(s_atlas[0].data, 0, 512); gback_texture_free(&small); gback_texture_free(&big); s_pool_used = 0; }
-    s_checking = false;
+    s_checking = false; s_wrote_all = true;
     return worked;
 }
