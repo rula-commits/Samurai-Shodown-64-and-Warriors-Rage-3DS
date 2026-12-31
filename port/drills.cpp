@@ -96,13 +96,14 @@ bool plain(const char* n) { return !strncmp(n, "Continue", 8) || !strcmp(n, "Min
 
 // ---- the check ------------------------------------------------------------------------------------------------------
 std::vector<Part> s_parts;
-struct Try { int part, line, step, count; int t; Lit lit; int held; int wait; };      // (all of its steps so far are done; t: when the last was)
+struct Try { int part, line, step, count; int t; Lit lit; int held; int wait, start; };      // (all of its steps so far are done; t: when the last was)
 std::vector<Try> s_tries;
 struct Way { char d; int from, to; };                     // the stick's past
 std::vector<Way> s_way;
 int s_now, s_group, s_group_t, s_buttons, s_stick; bool s_combo;
 // Follow-ups the game was watched doing (port/follow_ups.h): these count when the game does them, not when the buttons look right
-std::vector<const FollowUp*> s_follow; int s_list, s_got, s_move, s_free, s_cue, s_hint, s_hint_t, s_tried_t, s_tried_wait; bool s_tried, s_tried_free, s_tried_new;
+std::vector<const FollowUp*> s_follow; int s_list, s_got, s_move, s_free, s_cue, s_hint, s_hint_t, s_tried_t, s_tried_wait, s_tried_start, s_on_t = -9999, s_on_move, s_off_t = -9999, s_off_move, s_off_length; bool s_tried, s_tried_free, s_tried_new;
+bool answered(const FollowUp* f);
 const FollowUp* follow(int part) { return part > 0 && part < (int)s_follow.size() ? s_follow[part] : nullptr; }
 bool s_stance, s_orb; int s_orb_part;                                            // the first part only changes how the fighter stands; Hanma has his ball; the part that picks it up
 bool quiet() { return s_list < 0x40 || s_stance; }                           // the first game says "free" during a throw, both do in a stance
@@ -139,14 +140,22 @@ bool done_step(Try t, std::vector<Try>& to) {                               // t
     if (++t.count < s.times) { t.t = s_now; to.push_back(t); return false; }
     for (int a : s.way_at) light(t.lit, a);
     for (int a : s.button_at) light(t.lit, a);
+    if (!t.step) t.start = s_now;
     if (!t.step) t.wait = s_now - t.t - 5 - 4 * (int)s.way.size() - 10 * (s.times - 1);            // how long the stick and buttons were left alone before it
     t.count = 0; t.t = s_now; if (s.buttons) t.held = s.buttons;
     if (++t.step < (int)line_of(t).size()) { to.push_back(t); return false; }
     int next = t.part + 1; while (next < (int)s_parts.size() && s_parts[next].empty()) next++;
-    if (next >= (int)s_parts.size() && follow(t.part)) { s_tried = true; s_tried_t = s_now; s_tried_wait = t.wait; s_tried_free = g_drill_move < 0; s_tried_new = false; s_cue = -1; return false; }
+    if (next >= (int)s_parts.size() && follow(t.part)) { s_tried = true; s_tried_t = s_now; s_tried_wait = t.wait; s_tried_start = t.start; s_tried_free = g_drill_move < 0; s_tried_new = false; s_cue = -1; return false; }
     if (next >= (int)s_parts.size()) { s_done_part = t.part; s_done_lit = t.lit; return true; }
     begin(to, next, &t);
     return false;
+}
+// the kinds without a number of their own: did the game do it? (asked while the last press is fresh)
+bool answered(const FollowUp* f) {
+    if (f->kind == CUT_SHORT) return g_drill_move != s_off_move && gives(f, s_off_move) && s_off_t >= s_tried_start - 10 && s_off_length < f->length - 6;
+    if (s_tried_wait < f->from - 4 || s_tried_wait > f->to + 6) return false;
+    if (f->kind == AT_THE_PRESS) return s_on_t >= s_tried_start - 8 && (!f->moves[0] || gives(f, s_on_move));        // (it may be over already)
+    return true;
 }
 int hold_time() { return s_keep_long ? 85 : 42; }                            // (measured: shorter does the same as a tap)
 int score(const Try& t) { return t.part * 1000 + t.step * 50 + t.count; }
@@ -243,8 +252,10 @@ bool drills_input(int stick, int buttons) {
 
     std::vector<Try> next; bool finished = false;
     if (g_drill_move != s_move) {
+        if (s_move >= 0) { s_off_move = s_move; s_off_t = s_now; s_off_length = s_now - s_on_t; }
+        if (g_drill_move >= 0) { s_on_t = s_now; s_on_move = g_drill_move; }
         if (s_tried && g_drill_move >= 0) s_tried_new = true;
-        if (g_drill_move >= 0) for (int p = 1; p < (int)s_follow.size(); p++) if (follow(p) && gives(follow(p), g_drill_move) && (!follow(p - 1) || s_got >= p - 1)) {
+        if (g_drill_move >= 0) for (int p = 1; p < (int)s_follow.size(); p++) if (follow(p) && !follow(p)->kind && gives(follow(p), g_drill_move) && (!follow(p - 1) || follow(p - 1)->kind || s_got >= p - 1)) {
             s_got = p;
             if (p + 1 == (int)s_follow.size()) { finished = true; s_done_part = p; }
             else { bool there = false; for (const Try& t : s_tries) there |= t.part > p; if (!there) { Try f{}; f.t = s_now; f.held = buttons; begin(s_tries, p + 1, &f); } }
@@ -299,18 +310,21 @@ bool drills_input(int stick, int buttons) {
     if (b && (!s_have_best || s_best.part != b->part || memcmp(&s_best.lit, &bl, sizeof bl))) { changed = true; s_best = *b; s_best.lit = bl; s_have_best = true; }
     // a follow-up: when, and what was wrong
     int cue = CUE_NONE;
-    if (b) if (const FollowUp* f = follow(b->part)) if (!b->step && !b->count && (g_drill_move >= 0 || quiet())) {
+    if (b) if (const FollowUp* f = follow(b->part)) if (!b->step && !b->count && (g_drill_move >= 0 || quiet() || f->kind)) {
         const int w = s_now - b->t - 2 + 10;                                   // (10: it takes that long to react)
         cue = w < f->from ? CUE_WAIT : w <= f->to ? CUE_NOW : CUE_NONE;
-        if (s_tried && b->t < s_tried_t) cue = CUE_NONE; else if (cue) s_hint = 0;
+        if (s_tried && b->t < s_tried_t) cue = CUE_NONE; else if (cue && s_now - s_hint_t > 60) s_hint = 0;
     }
-    if (s_tried && s_now - s_tried_t > (quiet() ? 130 : 30) && g_drill_move < 0) {              // (the game may keep it for a while)
+    if (const FollowUp* f = s_tried ? s_follow.back() : nullptr) if (f->kind && answered(f)) {
+        g_drill_done = 75; s_done_part = (int)s_parts.size() - 1; s_cue = s_hint = 0; s_tried = false; return true;
+    }
+    if (s_tried && (s_follow.back()->kind ? s_now - s_tried_t > (s_follow.back()->kind == AT_THE_PRESS && s_follow.back()->length ? s_follow.back()->length : 45) : s_now - s_tried_t > (quiet() ? 130 : 30) && g_drill_move < 0)) {              // (the game may keep it for a while)
         const FollowUp* f = s_follow.back(); s_tried = false; s_hint_t = s_now;
         int ways = 0, known = 0; for (const Line& l : s_parts.back()) ways += !l.empty(); for (int m : f->moves) known += m > 0;
-        if (known < ways && s_tried_new && !s_tried_free && s_tried_wait >= f->from && s_tried_wait <= f->to) {   // at the right time: one of its other ways, without a number here
+        if (!f->kind && known < ways && s_tried_new && !s_tried_free && s_tried_wait >= f->from && s_tried_wait <= f->to) {   // at the right time: one of its other ways, without a number here
             g_drill_done = 75; s_done_part = (int)s_parts.size() - 1; s_cue = s_hint = 0; return true;
         }
-        s_hint = s_tried_wait < f->from ? (s_tried_free && !quiet() ? CUE_CLOSER : CUE_LATER) : s_tried_wait > f->to ? CUE_SOONER : s_tried_free ? CUE_CLOSER : CUE_NONE;
+        s_hint = s_tried_wait < f->from ? (s_tried_free && !quiet() && !f->kind ? CUE_CLOSER : CUE_LATER) : s_tried_wait > f->to ? CUE_SOONER : s_tried_free ? CUE_CLOSER : CUE_NONE;
 
         for (size_t i = s_tries.size(); i--;) if (s_tries[i].part > 0 && s_tries[i].t < s_tried_t) s_tries.erase(s_tries.begin() + i);
     }
