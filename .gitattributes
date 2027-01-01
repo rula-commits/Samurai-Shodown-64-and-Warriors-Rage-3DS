@@ -1,0 +1,3 @@
+# The scripts run in Linux: no Windows line endings, whatever git is set to.
+* -text
+*.bat text eol=crlf

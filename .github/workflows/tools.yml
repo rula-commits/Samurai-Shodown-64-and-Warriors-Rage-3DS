@@ -1,0 +1,22 @@
+# Checks that everything up to the game itself builds. The rest needs your own ROMs.
+name: Tools check
+on:
+  push:
+    paths: [build.bat, get_sources.sh, "port/*.sh", "patches/**", .github/workflows/tools.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Vampire/setup-wsl@v5
+        with:
+          distribution: Ubuntu-24.04
+      - shell: cmd
+        run: call build.bat /tools
+      - name: The tools are there
+        shell: cmd
+        run: wsl -d Ubuntu-24.04 -- bash -c "cd ~/ss64-3ds && ls -la build/tools build/libctru.a build/libcitro3d.a sysroot/arm-none-eabi/lib/libsysbase.a third_party/N64Recomp/build/N64Recomp third_party/Project_CTR/makerom/bin/makerom && test -x build/tools/bannertool -a -x build/tools/picasso"
