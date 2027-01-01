@@ -13,3 +13,4 @@ sysroot/
 *.sav
 log.txt
 __pycache__/
+out/
