@@ -28,23 +28,13 @@ An old 3DS or 2DS is far too slow. One player only.
 
 - A New Nintendo 3DS, New 3DS XL, or New 2DS XL with custom firmware and FBI, and `dspfirm.cdc` in `3ds/` for sound.
 - Your own `sams64.zip` and `hng64.zip`, and `sams64_2.zip` for Warriors Rage (MAME sets, checked by `data/roms.txt`).
-- About 6 GB free, on Windows 10 or 11, or on Linux. On Ubuntu or Debian:
+- Linux (or WSL) with about 6 GB free. On Ubuntu or Debian:
 
 ```
 sudo apt install git build-essential cmake python3 python3-pil gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib fonts-inter
 ```
 
 ## Build
-
-**Windows**
-
-1. Once: open PowerShell as administrator, run `wsl --install -d Ubuntu-24.04`, and restart if it asks you to.
-2. Put `sams64.zip`, `hng64.zip`, and `sams64_2.zip` (optional) in a folder named `roms` here.
-3. Double-click `build.bat`. It installs what it needs inside WSL. The first time takes a while. The result is `out\ss64.cia`.
-
-GitHub checks on Windows that all the tools build. The last part needs the ROMs, so it has only been tested on Linux.
-
-**Linux**
 
 1. Put `sams64.zip`, `hng64.zip`, and `sams64_2.zip` (optional) in a folder named `roms` here.
 2. Run `./get_sources.sh` once. It downloads and builds the tools.
@@ -63,11 +53,11 @@ GitHub checks on Windows that all the tools build. The last part needs the ROMs,
 |---|---|
 | A, light slash | Y |
 | B, medium slash | X |
-| A+B, strong slash | ZL, or Y+X |
+| A+B, strong slash, and super moves in the first game | ZL, or Y+X |
 | C, kick and throw | B |
 | D, step (hold to run) | A |
 | C+D, combination starter | ZR, or B+A |
-| B+C, for super moves | R, or X+B |
+| B+C, medium slash and kick, and super moves in Warriors Rage | R, or X+B |
 | A+B+C, rage explosion | L, or Y+X+B |
 | Menu, which also pauses | SELECT |
 

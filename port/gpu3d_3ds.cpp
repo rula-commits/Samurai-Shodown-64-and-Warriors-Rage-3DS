@@ -307,7 +307,9 @@ static void draw_2d(const G2Frame& g, const std::vector<G2Batch>& list, C3D_Rend
     C3D_FrameDrawOn(to);
     C3D_SetViewport(0, 0, 512, 512);
     C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 512, 448);
-    float m[4][4] = {{1 / 4096.f, 0, 0, -1}, {0, 1 / 4096.f, 0, -1}, {0, 0, -1 / 2048.f, 0}, {0, 0, 0, 1}};
+    // (1/32 of a dot aside: an edge exactly on a dot's middle would leave it to rounding which piece of the atlas is read)
+    constexpr float X0 = -1 - 1 / 8192.f;
+    float m[4][4] = {{1 / 4096.f, 0, 0, X0}, {0, 1 / 4096.f, 0, X0}, {0, 0, -1 / 2048.f, 0}, {0, 0, 0, 1}};
     vertices_from(g.v);
     C3D_AlphaTest(true, GPU_GREATER, 0);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
@@ -317,7 +319,7 @@ static void draw_2d(const G2Frame& g, const std::vector<G2Batch>& list, C3D_Rend
     for (const G2Batch& b : list) {
         const int mv = eye * g2_shift(b.place);
         if (b.atlas != atlas || mv != moved) {
-            moved = mv; m[0][3] = mv / 256.f - 1;
+            moved = mv; m[0][3] = mv / 256.f + X0;
             atlas = b.atlas; C3D_TexBind(0, &s_atlas[atlas]);
             constants(0.125f / G2_ATLAS_W[atlas], -0.125f / G2_ATLAS_H[atlas], 0, 1, m);
         }
@@ -342,11 +344,11 @@ static void draw_2d(const G2Frame& g, const std::vector<G2Batch>& list, C3D_Rend
             else C3D_DepthTest(true, depth == G2_FRONT ? GPU_EQUAL : GPU_GEQUAL, GPU_WRITE_COLOR);
         }
         if (mv && &b == &list.front() && b.depth == G2_NODEPTH) {      // the farthest layer may end where it is moved from: its own edge fills that
-            m[0][3] = -1; constants(0.125f / G2_ATLAS_W[atlas], -0.125f / G2_ATLAS_H[atlas], 0, 1, m);
+            m[0][3] = X0; constants(0.125f / G2_ATLAS_W[atlas], -0.125f / G2_ATLAS_H[atlas], 0, 1, m);
             C3D_SetScissor(GPU_SCISSOR_NORMAL, mv < 0 ? 512 + mv : 0, 0, mv < 0 ? 512 : mv, 448);
             C3D_DrawArrays(GPU_TRIANGLES, b.first, b.count);
             C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 512, 448);
-            m[0][3] = mv / 256.f - 1; constants(0.125f / G2_ATLAS_W[atlas], -0.125f / G2_ATLAS_H[atlas], 0, 1, m);
+            m[0][3] = mv / 256.f + X0; constants(0.125f / G2_ATLAS_W[atlas], -0.125f / G2_ATLAS_H[atlas], 0, 1, m);
         }
         C3D_DrawArrays(GPU_TRIANGLES, b.first, b.count);
     }

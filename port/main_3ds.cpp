@@ -36,7 +36,7 @@ extern const char* g_art_cache;
 u32 __ctru_linear_heap_size = 90 * 1024 * 1024;  // packed art and programs, main RAM, 3D textures
 u32 __stacksize__ = 1024 * 1024;
 
-#define VERSION "2.6"
+#define VERSION "2.7"
 #define SS_DIR "sdmc:/3ds/ss64"
 #define END_FRAME 4200
 #define MEMORY_CHECK 0x9816B7D11F3090DEull      // what the PC version has after the same 4200 frames
@@ -128,6 +128,13 @@ static bool in_fight(void) {
     return hw_read8(0x8006A503u) == 1 && (f == 3 || f == 2);
 }
 
+// (Warriors Rage says so once while it starts up, too, when nobody is there yet)
+static bool player_there(void) {
+    if (!g_game) return true;
+    const uint32_t a = hw_read32(0x802F7FD8u + 0x3448u);
+    return (a >> 22) == 0x80000000u >> 22 && !(a & 3) && hw_read32(a);
+}
+
 // ---- screen and log -------------------------------------------------------------------------
 static void show(void) {                              // once the picture is on, only the bottom screen is ours
     if (g_gpu_on) { gfxScreenSwapBuffers(GFX_BOTTOM, false); GSPGPU_FlushDataCache(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 320 * 240 * 2); }
@@ -208,7 +215,7 @@ static bool s_pick_list;                               // practice: the list is 
 static bool s_lift;                                     // the finger that closed the menu must leave the screen first
 static void list_input(void) {
     static int now = -1; static bool any;
-    if (in_fight()) {                                   // in a fight the player struct is the real one
+    if (in_fight() && player_there()) {                 // in a fight the player struct is the real one
         const int id = list_for_player1();
         if (id != now) { now = id; any = moves_choose(id); s_redraw = true; }
     }
@@ -575,6 +582,7 @@ int main(void) {
             if (!g_can_switch) g_game = only;
             else if (g_game != last) if (FILE* f = fopen(SS_DIR "/game.txt", "wb")) { fputc('1' + g_game, f); fclose(f); }
         }
+        g_moves_title = g_game ? "Warriors Rage" : "Samurai Shodown 64";
         g_menu_practice = g_practice_on;
         moves_draw("Loading, please wait..."); list_show();
     }
