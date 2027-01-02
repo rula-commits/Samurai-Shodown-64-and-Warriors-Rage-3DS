@@ -1,5 +1,7 @@
 #include "moves_screen.h"
 #include "moves_gfx.h"
+#include "menu_screen.h"
+#include "games.h"                                    // (the first game's super moves are A+B)
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -145,6 +147,7 @@ int moves_pick(int x, int y) {
 }
 int ui_inputs(const char* in, int x, int y, int right, bool paint, const uint64_t* lit) { s_lit = lit; const int n = inputs(in, x, y, right, paint, nullptr); s_lit = nullptr; return n; }
 int ui_words(const char* s, int x, int y, int right, bool paint) { return words(s, x, y, right, paint); }
+const char* g_moves_title = "Samurai Shodown 64";
 const char *g_moves_hint = nullptr, *g_moves_corner = nullptr;
 void moves_scroll(int dots) { s_scroll += dots; clamp(); }
 bool moves_tap(int x, int y) {
@@ -183,11 +186,15 @@ void moves_draw(const char* status) {
     memset(g_moves_px, 0, sizeof g_moves_px);
     s_clip0 = 0; s_clip1 = MOVES_H;
     if (!s_list) {
-        text(0, LEFT, 2, "Samurai Shodown 64", 0xffffff); rule(TOP - 2); rule(BOTTOM);
-        static const struct { const char *name, *in; } k[] = {{"Light slash", "A"}, {"Medium slash", "B"}, {"Strong slash", "AB"}, {"Kick, throw", "C"}, {"Step (hold: run)", "D"}, {"Combination starter", "CD"}};
-        int y = TOP + 8;
-        for (auto& r : k) { text(0, LEFT, y, r.name, 0xffffff); int w = 0; inputs(r.in, LEFT, 0, 9999, false, &w); inputs(r.in, RIGHT - w, y, 9999, true, nullptr); y += 24; }
-        text(1, LEFT, y + 6, "START begins a game.", 0xc8c8d4); text(1, LEFT, y + 20, "Your move list appears here in a fight.", 0xc8c8d4);
+        text(0, LEFT, 2, g_moves_title, 0xffffff); rule(TOP - 2); rule(BOTTOM);
+        const struct { const char *name, *in; int one; } k[] = {{"Light slash", "A", -1}, {"Medium slash", "B", -1}, {"Strong slash", "AB", ACT_STRONG}, {"Kick, throw", "C", -1}, {"Step (hold: run)", "D", -1},
+            {"Combination starter", "CD", ACT_STARTER}, {g_game ? "Super moves" : "Medium slash + kick", "BC", ACT_MEDKICK}, {"Rage explosion", "ABC", ACT_RAGE}};         // one: the button that does it alone
+        int y = TOP + 3;
+        for (auto& r : k) {
+            const std::string in = r.one < 0 ? r.in : "(" + std::string(k_pad[g_set.key[r.one]].name) + ")(or)" + r.in;
+            text(0, LEFT, y + 1, r.name, 0xffffff); int w = 0; inputs(in.c_str(), LEFT, 0, 9999, false, &w); inputs(in.c_str(), RIGHT - w, y, 9999, true, nullptr); y += 21;
+        }
+        text(1, LEFT, y + 2, "START begins a game.", 0xc8c8d4); text(1, LEFT, y + 15, "Your move list appears here in a fight.", 0xc8c8d4);
     }
     else {
         text(0, LEFT, 2, s_list->name, 0xffffff);

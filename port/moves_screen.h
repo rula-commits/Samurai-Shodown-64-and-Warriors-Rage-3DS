@@ -15,6 +15,7 @@ bool moves_entry(int id, int i, MovesEntry* e);
 const char* moves_name(int id);
 int moves_pick(int x, int y);
 extern const char* g_moves_corner;                 // instead of "1P" at the top right
+extern const char* g_moves_title;                  // the opening screen's first line
 extern const char* g_moves_hint;                   // instead of "tap: open ..." at the bottom left
 // the same brushes, for the menu and practice
 int ui_inputs(const char* in, int x, int y, int right, bool paint, const uint64_t* lit);   // a command; lit: 128 bits, done so far. Returns its lines
